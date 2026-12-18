@@ -1,0 +1,16 @@
+.gradle/
+.idea/
+.kotlin/
+*.iml
+**/build/
+local.properties
+.reference/
+.playwright-cli/
+spin-to-reveal.zip
+.dev.vars*
+.env*
+.wrangler/
+node_modules/
+*.jks
+*.keystore
+out/

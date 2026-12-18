@@ -1,0 +1,9 @@
+name = "orange-live"
+main = "index.mjs"
+compatibility_date = "2025-10-01"
+
+[vars]
+UPSTREAM_URL = "wss://api.wnykrlly.cn/v1beta/live"
+MODEL = "gemini-4-live"
+VOICES = "Kore,Puck,Aoede,Charon,Fenrir,Zephyr"
+# APP_TOKEN and UPSTREAM_KEY belong in Worker Secrets, not in this file.
