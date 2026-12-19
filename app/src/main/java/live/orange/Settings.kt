@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.*
 import kotlin.math.roundToInt
 
 enum class Page(val title:String) {
-    Settings("Settings"), Route("Connection"), Developer("Developer options"), Voice("Voice"), Language("Language"),
+    Settings("Settings"), Developer("Developer options"), Voice("Voice"), Language("Language"),
     Appearance("Appearance"), Sound("Sound & haptics"), Privacy("Privacy"), About("About Orange Live"),
     Clear("Clear chat"), Forget("Remove pairing")
 }
@@ -54,17 +54,12 @@ enum class Page(val title:String) {
                         Page.Settings -> {
                             RowItem(G.Globe,t("Language"),s.language.name){go(Page.Language)}
                             RowItem(G.Bars,t("Voice"),s.voice){go(Page.Voice)}
-                            RowItem(G.Link,t("Connection"),when(s.address) {
-                                DEFAULT_SERVER -> t("Direct")
-                                WORKER_SERVER -> "Cloudflare"
-                                else -> t("Custom")
-                            }){go(Page.Route)}
                             RowItem(G.Palette,t("Appearance"),t(if(s.enabled("lens")) "Lens" else "Plain")){go(Page.Appearance)}
                             RowItem(G.Sound,t("Sound & haptics")){go(Page.Sound)}
                             RowItem(G.Lock,t("Privacy")){go(Page.Privacy)}
                             RowItem(G.Info,t("About Orange Live"),BuildConfig.VERSION_NAME){go(Page.About)}
                         }
-                        Page.Route,Page.Developer -> Connection(s,::close){go(Page.Forget)}
+                        Page.Developer -> Connection(s,::close){go(Page.Forget)}
                         Page.Language -> Unit
                         Page.Voice -> {
                             RowItem(G.Globe,t("Language"),s.language.name){go(Page.Language)}
@@ -117,14 +112,13 @@ enum class Page(val title:String) {
                             Caption(t("Live voice privacy"))
                             Caption(t("History stays on this device"))
                             RowItem(G.Trash,t("Clear chat"),s.lines.size.toString()){go(Page.Clear)}
-                            if(s.paired) RowItem(G.Lock,t("Remove pairing")){go(Page.Forget)}
                         }
                         Page.About -> {
                             val uri=LocalUriHandler.current
                             var taps by remember {mutableIntStateOf(0)}
                             var last by remember {mutableLongStateOf(0L)}
                             Column(Modifier.fillMaxWidth().padding(vertical=18.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                                Image(androidx.compose.ui.res.painterResource(R.drawable.orange),null,Modifier.size(76.dp))
+                                Image(androidx.compose.ui.res.painterResource(R.drawable.orange_orb),null,Modifier.size(108.dp))
                                 Spacer(Modifier.height(12.dp));Text("Orange Live",color=Paper,fontSize=24.sp,fontWeight=FontWeight.SemiBold)
                                 Text("${t("Version")} ${BuildConfig.VERSION_NAME} · ${BuildConfig.BUILD_TYPE} (${BuildConfig.VERSION_CODE})",
                                     Modifier.press(t("Version")) {
@@ -234,6 +228,7 @@ enum class Page(val title:String) {
     val keyboard=LocalFocusManager.current
     val t=s::t
     Column {
+        Caption(t("Connection"))
         RowItem(G.Link,t("Direct (recommended)"),selected=url==DEFAULT_SERVER){if(!s.checking){url=DEFAULT_SERVER;access=""}}
         Spacer(Modifier.height(8.dp))
         RowItem(G.Link,t("Cloudflare Worker (backup)"),selected=url==WORKER_SERVER){if(!s.checking){url=WORKER_SERVER;access=""}}

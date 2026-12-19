@@ -39,12 +39,19 @@ class OrangeUiTest : FreshUiCase() {
         ui.onNodeWithText("Pair device").assertDoesNotExist()
         tap("Tools");ui.onNodeWithText("Paste").assertIsDisplayed()
         ui.onNodeWithText("Chat").assertDoesNotExist();tap("Tools")
-        tap("Open menu");tap("Settings");tap("Appearance")
+        tap("Open menu");tap("Settings")
+        ui.onNodeWithText("Connection").assertDoesNotExist()
+        ui.onNodeWithText("Direct").assertDoesNotExist()
+        ui.onNodeWithText("Cloudflare Worker (backup)").assertDoesNotExist()
+        ui.onNodeWithText("Developer options").assertDoesNotExist()
+        tap("Appearance")
         ui.onNodeWithText("Plain").assertIsDisplayed();tap("Lens");tap("Dark");tap("Light");tap("Plain");tap("Back")
         tap("About Orange Live");ui.onNodeWithText("Doulor/Orange-Live").assertExists()
         repeat(6){ui.onNodeWithContentDescription("Version").performClick();advance(85)}
         ui.onNodeWithText("Developer options").assertDoesNotExist();tap("Version")
         ui.onNodeWithText("Developer options").assertIsDisplayed()
+        ui.onNodeWithText("Direct (recommended)").assertExists()
+        ui.onNodeWithText("Cloudflare Worker (backup)").assertExists()
         ui.onNodeWithText(DEFAULT_SERVER).assertExists();tap("Close")
         ui.activityRule.scenario.recreate();advance()
         ui.onNodeWithText("Choose a language").assertDoesNotExist()
@@ -148,23 +155,22 @@ class UpgradeUiTest {
     @get:Rule val ui=createAndroidComposeRule<MainActivity>()
     private fun advance(){ui.mainClock.advanceTimeBy(750)}
     private fun tap(label:String){ui.onNodeWithContentDescription(label).performClick();advance()}
-    @Test fun existingInstallChoosesOnceAndKeepsDraftOnUnavailableAdmission(){
+    @Test fun existingInstallNeedsNoRouteChoiceAndKeepsDraftIfBothRoutesFail(){
         ui.mainClock.autoAdvance=false
         advance()
         ui.onNodeWithText("Hello, I’m Orange").assertDoesNotExist()
         ui.onNodeWithText("Choose a language").assertIsDisplayed()
         ui.onNodeWithText("简体中文").performClick();advance();tap("继续")
         ui.onNodeWithText("想聊点什么？").assertIsDisplayed()
-        ui.onNodeWithText("切换到直连？").assertIsDisplayed();tap("保留当前连接")
         ui.onNodeWithText("切换到直连？").assertDoesNotExist()
-        var attempted=false
+        val attempted=mutableListOf<String>()
         ui.runOnIdle { androidx.lifecycle.ViewModelProvider(ui.activity)[Session::class.java].admission={url,done->
-            attempted=url==WORKER_SERVER;done(null,401);null
+            attempted+=url;done(null,if(url==DEFAULT_SERVER) 200 else 503);null
         } }
         ui.onNode(hasSetTextAction()).performTextInput("测试");advance();tap("发送")
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();advance()
         ui.runOnIdle {
-            org.junit.Assert.assertTrue(attempted)
+            org.junit.Assert.assertEquals(listOf(DEFAULT_SERVER,WORKER_SERVER),attempted)
             val s=androidx.lifecycle.ViewModelProvider(ui.activity)[Session::class.java]
             org.junit.Assert.assertFalse(s.connecting);org.junit.Assert.assertEquals("测试",s.outbox.draft)
         }

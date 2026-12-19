@@ -1,0 +1,9 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="64" android:viewportHeight="64">
+    <!-- The same 36 px orb on its 64 px canvas. Eyes are transparent for launcher tinting. -->
+    <group android:pivotX="32" android:pivotY="32" android:rotation="10">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M14,32A18,18 0,1 0,50 32A18,18 0,1 0,14 32Z M25,28A2,2 0,0 1,29 28V32A2,2 0,0 1,25 32Z M35,28A2,2 0,0 1,39 28V32A2,2 0,0 1,35 32Z" />
+    </group>
+</vector>

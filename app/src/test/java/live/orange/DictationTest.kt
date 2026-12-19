@@ -85,17 +85,67 @@ class DictationTest {
         val s=session();s.selectMode(LiveMode.Deep);s.beginMic(true);tick();val ws=sockets.single()
         assertEquals("deep",ws.req.header("X-Orange-Mode"));ws.open(true);tick();assertTrue(s.callFailed);s.stop()
     }
-    @Test fun handshakeDeadlineIncludesSetupComplete() {
-        val s=session();s.beginMic(true);tick();sockets.single().open()
+    @Test fun directDeadlineMovesToBackupAndIgnoresLateReady() {
+        val s=session();s.beginMic(true);tick();val first=sockets.single();first.open(true)
+        captured(byteArrayOf(1,2),2)
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(8001))
-        assertTrue(s.callFailed && !s.listening);s.stop()
+        assertTrue(first.cancelled && s.listening && s.inCall && s.connecting)
+        assertEquals(2,sockets.size);val backup=sockets.last();assertEquals("$WORKER_SERVER/live",backup.req.url.toString())
+        first.ready();tick();assertFalse(s.online);assertTrue(first.sent.isEmpty())
+        backup.open(true);backup.ready();tick();assertTrue(s.online);assertEquals(1,starts)
+        assertEquals("AQI=",backup.sent.single().getJSONObject("realtimeInput").getJSONObject("audio").getString("data"));s.stop()
+    }
+    @Test fun htmlInsteadOfATicketAutomaticallyFallsBackAndOnlySendsOnce() {
+        val s=session();val sites=mutableListOf<String>();var directWorks=false
+        s.admission={url,done->sites+=url
+            if(url==DEFAULT_SERVER && !directWorks) done(null,200)
+            else done(Admission(Gateway("test",listOf("Kore")),if(url==DEFAULT_SERVER) "direct" else "worker"),200)
+            null}
+        s.lines.add(Line(42,true,"direct only",source=DEFAULT_SERVER))
+        s.outbox.draft="hello";s.sendDraft();tick()
+        assertEquals(listOf(DEFAULT_SERVER,WORKER_SERVER),sites);assertEquals(DEFAULT_SERVER,s.address)
+        val ws=sockets.single();assertEquals("$WORKER_SERVER/live",ws.req.url.toString());assertEquals("Bearer worker",ws.req.header("Authorization"))
+        assertEquals("hello",s.outbox.draft);ws.open(true);ws.ready();ws.ready();tick()
+        assertEquals("hello",ws.sent.single().getJSONObject("realtimeInput").getString("text"))
+        assertEquals(WORKER_SERVER,s.lines.last().source);assertEquals("",s.outbox.draft)
+        s.stop();directWorks=true;s.outbox.draft="next";s.sendDraft();tick()
+        assertEquals(DEFAULT_SERVER,sites.last());assertEquals("Bearer direct",sockets.last().req.header("Authorization"))
+        sockets.last().open(true);sockets.last().ready();tick()
+        assertEquals("next",sockets.last().sent.single().getJSONObject("realtimeInput").getString("text"));s.stop()
+    }
+    @Test fun privateServersAndExplicitDenialsNeverSwitchToAnotherOrigin() {
+        val s=session();val sites=mutableListOf<String>()
+        for(code in listOf(401,403,429)) {
+            sites.clear();s.admission={url,done->sites+=url;done(null,code);null}
+            s.outbox.draft="draft";s.sendDraft();tick();assertEquals(listOf(DEFAULT_SERVER),sites);assertEquals("draft",s.outbox.draft)
+        }
+        s.admission={_,done->done(Admission(Gateway("test",listOf("Kore")),"private"),200);null}
+        s.configure("https://private.example","");tick();s.beginMic();tick()
+        val privateWs=sockets.single();assertEquals("private.example",privateWs.req.url.host)
+        privateWs.events.onFailure(privateWs,java.io.IOException(),null);tick()
+        assertEquals(1,sockets.size);assertFalse(s.connecting);assertFalse(s.listening);s.stop()
+    }
+    @Test fun stalledAdmissionSwitchesOnceAndHangupDiscardsBothCallbacks() {
+        val s=session();val calls=mutableListOf<Pair<String,(Admission?,Int)->Unit>>()
+        s.admission={url,done->calls+=url to done;null};s.beginMic(true);tick()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(8001))
+        assertEquals(listOf(DEFAULT_SERVER,WORKER_SERVER),calls.map{it.first});s.stop()
+        calls.forEach {it.second(Admission(Gateway("test",listOf("Kore")),"stale"),200)};tick()
+        assertTrue(sockets.isEmpty());assertFalse(s.active)
+    }
+    @Test fun automaticBackupAllowsRealisticSlowSetupAndPreservesOpeningAudio() {
+        val s=session();s.admission={url,done->if(url==DEFAULT_SERVER) done(null,503) else done(Admission(Gateway("test",listOf("Kore")),"backup"),200);null}
+        s.beginMic(true);tick();val ws=sockets.single();ws.open(true)
+        repeat(950){captured(ByteArray(640),640)}
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(19000));assertTrue(s.listening && s.connecting)
+        ws.ready();tick();assertTrue(s.online);assertEquals(950*640,ws.sent.sumOf {Base64.getDecoder().decode(it.getJSONObject("realtimeInput").getJSONObject("audio").getString("data")).size});s.stop()
     }
     @Test fun backupAllowsTheMeasuredSlowSetupWithoutRelaxingTheDirectDeadline() {
         val s=session();s.configure(WORKER_SERVER,"");tick();s.beginMic(true);tick()
         val ws=sockets.single();ws.open(true)
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(11180))
         assertTrue(s.listening && s.connecting);ws.ready();tick();assertTrue(s.online);s.stop()
-        s.beginMic(true);tick();shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(12001))
+        s.beginMic(true);tick();shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20001))
         assertTrue(s.callFailed && !s.listening);s.stop()
     }
     @Test fun renewedVoiceSeedsOnlyCompletedCurrentSiteTurnsBeforeNewAudio() {
@@ -164,9 +214,13 @@ class DictationTest {
     @Test fun failureReleasesMicKeepsCallVisibleAndLateAudioCannotRestartIt() {
         val s=session();s.beginMic(true);tick();val ws=sockets.single();val late=engine.partial
         ws.events.onFailure(ws,java.io.IOException(),null);tick()
+        val backup=sockets.last();assertNotSame(ws,backup);assertTrue(s.listening);assertEquals(1,starts)
+        assertEquals("$WORKER_SERVER/live",backup.req.url.toString())
+        backup.events.onFailure(backup,java.io.IOException(),null);tick()
         assertTrue(s.inCall && s.callFailed);assertFalse(s.listening);assertEquals("",s.outbox.draft)
         assertEquals(1,engine.cancelled);late("迟到");ws.ready();tick();assertFalse(s.online);assertEquals("",s.liveDraft)
-        s.beginMic(true);tick();assertEquals(2,sockets.size);assertEquals(1,admissions);assertTrue(s.listening)
+        s.beginMic(true);tick();assertEquals(3,sockets.size);assertEquals(3,admissions);assertTrue(s.listening)
+        assertEquals("$DEFAULT_SERVER/live",sockets.last().req.url.toString())
         s.stop();assertFalse(s.inCall || s.listening || s.online || s.connecting)
     }
     @Test fun expiredTicketRefreshesOnceWithoutReopeningTheMicrophone() {

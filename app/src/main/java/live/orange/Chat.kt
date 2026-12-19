@@ -87,14 +87,6 @@ import kotlin.math.*
     LaunchedEffect(s.notice,page) {
         if(page==null && !s.callFailed && s.notice.isNotEmpty()) { delay(4400); s.notice="" }
     }
-    if(s.suggestDirect && page==null && !s.active) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest={s.chooseRoute(false)},containerColor=SurfaceColor,
-            title={Text(s.t("Switch to direct?"),color=Paper)},
-            text={Text(s.t("Check direct before switching")+"\n\n"+s.address,color=Soft)},
-            confirmButton={Action(s.t("Direct (recommended)")){s.chooseRoute(true)}},
-            dismissButton={Text(s.t("Keep current connection"),Modifier.press(s.t("Keep current connection")){s.chooseRoute(false)}.padding(12.dp),color=Warm)})
-    }
     if(s.inCall) {
         BackHandler {if(s.live) s.presentCall(false) else s.stop()}
         CallScreen(s){startVoice(true)}

@@ -67,19 +67,29 @@ class HistoryTest {
         assertTrue(s.recentContext("https://other.example").isEmpty())
         s.newChat();assertTrue(s.recentContext().isEmpty())
     }
-    @Test fun existingRoutesSurviveMigrationEvenWhenTheDirectProbeFails() {
+    @Test fun publicUpgradesUseDirectWithoutPromptAndKeepPrivateDestinations() {
         val prefs=app.getSharedPreferences("orange",0)
-        for (old in listOf(null,WORKER_SERVER,"https://custom.example")) {
+        for (old in listOf(null,WORKER_SERVER,DEFAULT_SERVER,"https://custom.example")) {
             prefs.edit().clear().putBoolean("entered",true).putString("address",old).apply()
-            val s=Session(app);val saved=old ?: WORKER_SERVER
-            assertEquals(saved,s.address);assertTrue(s.suggestDirect)
-            s.admission={url,done -> assertEquals(DEFAULT_SERVER,url);done(null,200);null}
-            s.chooseRoute(true);shadowOf(Looper.getMainLooper()).idle()
-            assertFalse(s.suggestDirect);assertEquals(saved,s.address)
-            val after=Session(app);assertEquals(saved,after.address);assertFalse(after.suggestDirect)
+            val expected=if(old=="https://custom.example") old else DEFAULT_SERVER
+            assertEquals(expected,Session(app).address)
+            assertEquals(expected,Session(app).address)
         }
-        prefs.edit().clear().apply();val fresh=Session(app);fresh.enter();assertEquals(DEFAULT_SERVER,Session(app).address)
-        assertFalse(Session(app).suggestDirect)
+        prefs.edit().clear().putBoolean("route06",true).putString("address",WORKER_SERVER).apply()
+        assertEquals(DEFAULT_SERVER,Session(app).address)
+        prefs.edit().clear().putString("address",WORKER_SERVER).putString("access","sealed").apply()
+        assertEquals(WORKER_SERVER,Session(app).address)
+        assertEquals("sealed",prefs.getString("access",null))
+    }
+    @Test fun onlyDeveloperOverridesPinTheBackupAndCanBeResetOffline() {
+        val prefs=app.getSharedPreferences("orange",0);prefs.edit().clear().apply()
+        val initial=Session(app)
+        initial.admission={_,done->done(Admission(Gateway("test",listOf("Kore")),"sample"),200);null}
+        initial.configure(WORKER_SERVER,"");shadowOf(Looper.getMainLooper()).idle()
+        val pinned=Session(app);assertEquals(WORKER_SERVER,pinned.address)
+        pinned.admission={_,done->done(null,200);null}
+        pinned.configure(DEFAULT_SERVER,"");shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(DEFAULT_SERVER,Session(app).address)
     }
     @Test fun gestureHapticsDoNotDoubleFireOrSurviveCancel() {
         val events=mutableListOf<String>()

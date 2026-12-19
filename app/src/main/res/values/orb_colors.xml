@@ -1,0 +1,4 @@
+<resources>
+    <!-- Light background of the Orange Live Web header. -->
+    <color name="orb_backdrop">#F6F4EF</color>
+</resources>

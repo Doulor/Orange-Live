@@ -51,6 +51,8 @@ enum class LiveMode(val wire:String,val title:String,val description:String) {
     Companion("companion","Gemini 2.5 Flash Native Audio Dialog","Companion mode · expressive, proactive audio")
 }
 const val REPOSITORY="https://github.com/Doulor/Orange-Live"
+private const val DIRECT_SECONDS=8L
+private const val BACKUP_SECONDS=20L
 private const val FAILED="Connection failed · try again"
 private const val TIMEOUT="Connection timed out"
 private const val AUTH="Check your access token"
@@ -76,13 +78,13 @@ class Session(app:Application) : AndroidViewModel(app) {
     private val prefs=app.getSharedPreferences("orange",Context.MODE_PRIVATE)
     private val main=Handler(Looper.getMainLooper())
     private val net=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .connectTimeout(8,TimeUnit.SECONDS).readTimeout(8,TimeUnit.SECONDS).callTimeout(8,TimeUnit.SECONDS).pingInterval(20,TimeUnit.SECONDS).build()
-    // A measured Worker upgrade can exceed eight seconds. Never extend the direct route or the PCM budget.
-    private val backupNet=net.newBuilder().connectTimeout(12,TimeUnit.SECONDS).readTimeout(12,TimeUnit.SECONDS)
-        .callTimeout(12,TimeUnit.SECONDS).build()
+        .connectTimeout(DIRECT_SECONDS,TimeUnit.SECONDS).readTimeout(DIRECT_SECONDS,TimeUnit.SECONDS).callTimeout(DIRECT_SECONDS,TimeUnit.SECONDS).pingInterval(20,TimeUnit.SECONDS).build()
+    // Keep the configured destination separate from the current socket's actual origin.
+    private val backupNet=net.newBuilder().connectTimeout(BACKUP_SECONDS,TimeUnit.SECONDS).readTimeout(BACKUP_SECONDS,TimeUnit.SECONDS)
+        .callTimeout(BACKUP_SECONDS,TimeUnit.SECONDS).build()
     private fun transport(url:String)=if(url==WORKER_SERVER) backupNet else net
     internal var admission:Admit={url,done -> transport(url).admit(url,done)}
-    internal var dial:(Request,WebSocketListener)->WebSocket={req,listener -> transport(address).newWebSocket(req,listener)}
+    internal var dial:(Request,WebSocketListener)->WebSocket={req,listener -> transport(activeSite).newWebSocket(req,listener)}
     internal var recorder:(Duplex,(ByteArray,Int)->Unit)->Unit={device,send->device.capture(send)}
     private var ticket:Admission?=null
     private var ticketSite=""
@@ -107,19 +109,14 @@ class Session(app:Application) : AndroidViewModel(app) {
         language=value; needsLanguage=false; prefs.edit().putString("language",value.tag).apply()
     }
     fun t(key:String)=language.text(key)
+    // A public Worker default from a previous version is not a developer override.
     private val savedOrigin=origin(prefs.getString("address",null).orEmpty())
-    // Version 0.5 had an implicit Worker default: no address key did not mean a fresh install.
-    private val upgrading=!prefs.getBoolean("route06",false) && (!first || savedOrigin!=null)
-    var address by mutableStateOf(savedOrigin ?: if(upgrading) WORKER_SERVER else DEFAULT_SERVER); private set
-    var suggestDirect by mutableStateOf(upgrading && address!=DEFAULT_SERVER); private set
+    private val migrateWorker=savedOrigin==WORKER_SERVER && !prefs.getBoolean("workerOverride",false) &&
+        prefs.getString("access",null).isNullOrEmpty()
+    var address by mutableStateOf(if(migrateWorker) DEFAULT_SERVER else savedOrigin ?: DEFAULT_SERVER); private set
+    private var activeSite=address
     init {
-        if(!suggestDirect) prefs.edit().putBoolean("route06",true).apply()
-        else if(savedOrigin==null) prefs.edit().putString("address",address).apply()
-    }
-    fun chooseRoute(direct:Boolean) {
-        suggestDirect=false
-        prefs.edit().putBoolean("route06",true).apply()
-        if(direct) configure(DEFAULT_SERVER,"")
+        if(migrateWorker) prefs.edit().remove("address").remove("config").apply()
     }
     var mode by mutableStateOf(LiveMode.entries.firstOrNull {it.wire==prefs.getString("mode",null)} ?: LiveMode.Standard); private set
     fun selectMode(value:LiveMode) {
@@ -151,7 +148,7 @@ class Session(app:Application) : AndroidViewModel(app) {
     private val store=ConversationStore(app)
     internal val history get()=store.summaries
     var chatId by mutableStateOf(store.current); private set
-    private val source get()=if(local) "" else address
+    private val source get()=if(local) "" else activeSite
     private var resumeContext=false
     init { restore(chatId) }
     private fun saveChat()=store.save(chatId,lines,outbox.draft)
@@ -171,7 +168,7 @@ class Session(app:Application) : AndroidViewModel(app) {
         if(id==chatId || history.none {it.id==id}) return
         stop();restore(id)
     }
-    internal fun recentContext(destination:String=address):List<Line> {
+    internal fun recentContext(destination:String=activeSite):List<Line> {
         if(local) return emptyList()
         val turns=ArrayDeque<Line>()
         var left=4800
@@ -240,6 +237,15 @@ class Session(app:Application) : AndroidViewModel(app) {
         ticket=null
         if(!local && live && (online || connecting)) reconnect(true)
     }
+    // Cover the whole direct + backup handshake, without dropping the beginning of an utterance.
+    private fun newGate():VoiceGate {
+        val seconds=when {
+            address==DEFAULT_SERVER && !paired -> DIRECT_SECONDS+BACKUP_SECONDS
+            address==WORKER_SERVER -> BACKUP_SECONDS
+            else -> DIRECT_SECONDS
+        }
+        return VoiceGate(32000*seconds.toInt())
+    }
     private fun reconnect(handover:Boolean=false) {
         val now=android.os.SystemClock.elapsedRealtime()
         if(!handover && reconnectAt?.let {now-it<8000L}==true) {fail(FAILED);return}
@@ -248,13 +254,13 @@ class Session(app:Application) : AndroidViewModel(app) {
         request?.cancel();request=null
         socket?.cancel();socket=null;ticket=null
         val previous=gate
-        gate=if(listening) VoiceGate() else null
+        gate=if(listening) newGate() else null
         previous?.close();uplink?.close();uplink=null
         audio?.interrupt();speaking=false;answering=false;mutedTurn=false;skipLocal=false
         if(online) {commitVoiceInput();finishTurn();saveChat()}
         resetCaptionStream();online=false;callFailed=false;callText="";callMine=true
         notice=t("Reconnecting…")
-        connect()
+        connect(site=activeSite)
     }
     private val replyTimeout=Runnable { if(waiting) fail(TIMEOUT) }
     private val idle=Runnable { if(online && !live && !speaking && !waiting) stop() }
@@ -264,10 +270,10 @@ class Session(app:Application) : AndroidViewModel(app) {
     fun delete(ids:Set<Long>) {lines.removeAll {it.id in ids};saveChat()}
     fun clear() {stop();lines.clear();outbox.draft="";saveChat();notice=""}
     fun disconnect() {
-        stop();ticket=null;token="";address=DEFAULT_SERVER;config=null;notice="";set("preview",false)
+        stop();ticket=null;token="";address=DEFAULT_SERVER;activeSite=address;config=null;notice="";set("preview",false)
         prefs.edit().apply {
             prefs.all.keys.filter {it.startsWith("access:")}.forEach {remove(it)}
-            remove("access");remove("address");remove("config");putBoolean("route06",true)
+            remove("access");remove("address");remove("config");remove("workerOverride")
         }.apply()
     }
     private fun scheduleIdle() {main.removeCallbacks(idle);if(online && !live) main.postDelayed(idle,60000L)}
@@ -295,6 +301,7 @@ class Session(app:Application) : AndroidViewModel(app) {
         audio?.close();audio=null;socket?.cancel();socket=null
         connecting=false;online=false;speaking=false;checking=false
         awaitReply(false);mutedTurn=false;outbox.cancel();resumeContext=false;finishTurn();saveChat()
+        activeSite=address
     }
     private fun finishTurn() {
         if(myTurn==null && aiTurn==null) return
@@ -343,19 +350,26 @@ class Session(app:Application) : AndroidViewModel(app) {
         if(voice !in cfg.voices) voice=cfg.voices.first()
         // Persist only public, parsed fields, never the raw server response.
         val json=org.json.JSONObject().put("model",cfg.model).put("voices",org.json.JSONArray(cfg.voices)).toString()
-        prefs.edit().putString("voice",voice).putString("config",json).apply()
+        if(activeSite==address) prefs.edit().putString("voice",voice).putString("config",json).apply()
     }
     fun configure(raw:String,access:String,success:()->Unit={}) {
         val url=origin(raw) ?: run {notice=t("Use HTTPS with no path or /orange");return}
         val saved=if(url==address) token else Vault.open(prefs.getString("access:$url",null).orEmpty())
         val auth=access.trim().ifEmpty {saved}
         stop();notice=""
+        if(auth.isBlank() && url==DEFAULT_SERVER) {
+            // Restoring automatic routing must work even if direct admission is currently down.
+            preservePairing(url)
+            address=url;activeSite=url;token="";config=null;ticket=null;set("preview",false)
+            prefs.edit().remove("address").remove("workerOverride").remove("config").remove("access").apply()
+            success();return
+        }
         if(auth.isBlank()) {
             checking=true
             requestAdmission(url) { pass ->
                 preservePairing(url)
-                address=url;token="";set("preview",false)
-                prefs.edit().putString("address",url).remove("access").apply()
+                address=url;activeSite=url;token="";set("preview",false)
+                prefs.edit().putString("address",url).putBoolean("workerOverride",url==WORKER_SERVER).remove("access").apply()
                 rememberConfig(pass.config);notice=t("Connected");success()
             }
             return
@@ -364,8 +378,8 @@ class Session(app:Application) : AndroidViewModel(app) {
             val sealed=runCatching { Vault.seal(auth) }.getOrNull()
             if(sealed==null) {fail("Unable to save securely");return@fetch}
             preservePairing(url)
-            address=url;token=auth;set("preview",false)
-            prefs.edit().putString("address",url).putString("access",sealed).apply()
+            address=url;activeSite=url;token=auth;ticket=null;set("preview",false)
+            prefs.edit().putString("address",url).putBoolean("workerOverride",url==WORKER_SERVER).putString("access",sealed).apply()
             rememberConfig(cfg);notice=t("Connected");success()
         }
     }
@@ -410,7 +424,7 @@ class Session(app:Application) : AndroidViewModel(app) {
     private fun startCapture() {
         val g=generation;val id=++micEpoch
         micMuted=false;listening=true
-        val queue=if(local) null else VoiceGate()
+        val queue=if(local) null else newGate()
         gate=queue
         if(online && !openGate()) return
         val captioner=if(enabled("captions")) runCatching {
@@ -535,9 +549,9 @@ class Session(app:Application) : AndroidViewModel(app) {
         request=admission(url) { pass,code -> deliver(g) {
             if(attemptId!=id) return@deliver
             checking=false;request=null
+            if(pass==null && tryBackup(code)) return@deliver
             if(pass==null) fail(when(code) {
-                200,404,405 -> if(url==DEFAULT_SERVER) "Direct unavailable · choose the backup in Settings" else "Automatic access unavailable"
-                401,403 -> "Automatic access unavailable"
+                200,401,403,404,405 -> "Automatic access unavailable"
                 503 -> "Busy · try again shortly"
                 429 -> "Busy · try again shortly"
                 else -> FAILED
@@ -548,18 +562,29 @@ class Session(app:Application) : AndroidViewModel(app) {
         // Once only, before the first frame. Never resubmit a turn the socket already accepted.
         ticket=null;token="";prefs.edit().remove("access").apply()
         socket=null
-        connect(retry=true)
+        connect(retry=true,site=activeSite)
     }
-    private fun connect(retry:Boolean=false) {
-        connecting=true;retried=retry
+    // Only retry a failed public bootstrap. Never cross an auth/rate decision, a custom
+    // endpoint, or the setupComplete boundary at which text/PCM may already be sent.
+    private fun tryBackup(code:Int=0):Boolean {
+        if(!connecting || online || paired || retried || address!=DEFAULT_SERVER || activeSite!=DEFAULT_SERVER) return false
+        if(code!=0 && code !in 200..399 && code !in listOf(404,405,408,410,426) && code !in 500..599) return false
+        request?.cancel();request=null
+        socket?.cancel();socket=null
+        // No stop(): preserve the original recorder, voice gate, mute state and pending draft.
+        connect(site=WORKER_SERVER)
+        return true
+    }
+    private fun connect(retry:Boolean=false,site:String=address) {
+        connecting=true;retried=retry;activeSite=site
         val id=++attemptId
-        val deadline=if(address==WORKER_SERVER) 12000L else 8000L
-        main.postDelayed({if(attemptId==id && connecting) fail(TIMEOUT)},deadline)
+        val seconds=if(site==WORKER_SERVER) BACKUP_SECONDS else DIRECT_SECONDS
+        main.postDelayed({if(attemptId==id && connecting && !tryBackup()) fail(TIMEOUT)},seconds*1000)
         val cached=config
-        val pass=ticket?.takeIf {it.valid && address==ticketSite}
+        val pass=ticket?.takeIf {it.valid && site==ticketSite}
         if(!paired && pass!=null) openSocket(pass.config,pass.access,true)
-        else if(!paired) requestAdmission(address) {fresh -> rememberConfig(fresh.config);openSocket(fresh.config,fresh.access,true)}
-        else if(cached==null) fetch(address,token) {cfg,_ -> rememberConfig(cfg);openSocket(cfg,token,false)}
+        else if(!paired) requestAdmission(site) {fresh -> rememberConfig(fresh.config);openSocket(fresh.config,fresh.access,true)}
+        else if(cached==null) fetch(site,token) {cfg,_ -> rememberConfig(cfg);openSocket(cfg,token,false)}
         else openSocket(cached,token,false)
     }
     private fun openSocket(cfg:Gateway,access:String,temporary:Boolean) {
@@ -567,7 +592,7 @@ class Session(app:Application) : AndroidViewModel(app) {
         resumeContext=outbox.staged
         val selectedMode=mode
         val seed=if(reconnectAt!=null && !outbox.staged) voiceHistory() else null
-        val req=Request.Builder().url(address.replaceFirst("https:","wss:")+"/live")
+        val req=Request.Builder().url(activeSite.replaceFirst("https:","wss:")+"/live")
             .header("Authorization","Bearer $access").apply {
                 if(seed!=null) header("X-Orange-History","1")
                 if(selectedMode!=LiveMode.Standard) header("X-Orange-Mode",selectedMode.wire)
@@ -583,7 +608,7 @@ class Session(app:Application) : AndroidViewModel(app) {
                     deliver(g){if(socket===webSocket) fail("Model unavailable · try standard mode")};return
                 }
                 acceptsHistory=seed!=null && response.header("X-Orange-History")=="1"
-                if(response.header("X-Orange-Setup")!="1" && !webSocket.send(frame)) deliver(g){if(socket===webSocket) fail(FAILED)}
+                if(response.header("X-Orange-Setup")!="1" && !webSocket.send(frame)) deliver(g){if(socket===webSocket && !tryBackup()) fail(FAILED)}
             }
             override fun onMessage(webSocket:WebSocket,bytes:ByteString)=onMessage(webSocket,bytes.utf8())
             override fun onMessage(webSocket:WebSocket,text:String) {
@@ -606,6 +631,7 @@ class Session(app:Application) : AndroidViewModel(app) {
                 webSocket.close(1000,null)
                 deliver(g){
                     if(socket!==webSocket) return@deliver
+                    if(code in listOf(1000,1001,1011,1012,1013) && tryBackup()) return@deliver
                     if(online && live && (code==1000 && temporary || code==1011)) reconnect()
                     else {if(connecting) invalidateConfig();fail(if(selectedMode!=LiveMode.Standard) "Model unavailable · try standard mode" else FAILED)}
                 }
@@ -613,6 +639,7 @@ class Session(app:Application) : AndroidViewModel(app) {
             override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?) {
                 deliver(g) {
                     if(socket!==webSocket) return@deliver
+                    if(tryBackup(response?.code ?: 0)) return@deliver
                     // A transport failure does not revoke a valid, origin-bound admission.
                     if(connecting && response!=null && response.code !in listOf(401,403,429)) invalidateConfig()
                     if(online && live && response==null) reconnect()

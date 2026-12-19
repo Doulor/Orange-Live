@@ -9,7 +9,7 @@ android {
         applicationId 'live.orange'
         minSdk 26
         targetSdk 34
-        versionCode 6
+        versionCode 7
         versionName '0.6.0'
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/orangeAssets'))

@@ -33,15 +33,9 @@ internal val translations by lazy {
 }
 private const val callCatalog="""
 Connection|连接方式|連線方式|接続先|연결|Conexión|Connexion|Verbindung|Conexão|Connessione|Подключение
-Direct|直连|直連|直接|직접 연결|Directa|Directe|Direkt|Direta|Diretta|Напрямую
-Custom|自定义|自訂|カスタム|사용자 지정|Personalizada|Personnalisée|Eigene|Personalizada|Personalizzata|Свой адрес
 Direct (recommended)|直连（推荐）|直連（建議）|直接接続（推奨）|직접 연결 (권장)|Directa (recomendada)|Directe (conseillée)|Direkt (empfohlen)|Direta (recomendada)|Diretta (consigliata)|Напрямую (рекомендуется)
 Cloudflare Worker (backup)|Cloudflare Worker（备用）|Cloudflare Worker（備用）|Cloudflare Worker（予備）|Cloudflare Worker (백업)|Cloudflare Worker (respaldo)|Cloudflare Worker (secours)|Cloudflare Worker (Ersatz)|Cloudflare Worker (reserva)|Cloudflare Worker (riserva)|Cloudflare Worker (резерв)
-Switch to direct?|切换到直连？|切換到直連？|直接接続に切り替えますか？|직접 연결로 변경할까요?|¿Cambiar a conexión directa?|Passer en connexion directe ?|Direkt verbinden?|Usar conexão direta?|Passare alla connessione diretta?|Подключиться напрямую?
-Check direct before switching|直连西安网关可以减少一次转发。连接测试通过后才会切换。当前地址：|直連西安閘道可減少一次轉送。測試通過後才會切換。目前位址：|接続テスト後に切り替えます。現在：|테스트에 성공한 후 변경합니다. 현재 주소:|Solo se cambiará tras comprobar la conexión. Actual:|Changement après vérification. Adresse actuelle :|Wechsel nur nach erfolgreichem Test. Aktuell:|A troca só ocorre após o teste. Atual:|Cambio solo dopo la verifica. Attuale:|Смена только после проверки. Сейчас:
-Keep current connection|保留当前连接|保留目前連線|現在の接続を維持|현재 연결 유지|Mantener conexión|Garder la connexion|Verbindung behalten|Manter conexão|Mantieni connessione|Оставить как есть
 Reconnecting…|正在重新连接…|重新連線中…|再接続中…|다시 연결 중…|Reconectando…|Reconnexion…|Verbinde erneut…|Reconectando…|Riconnessione…|Переподключение…
-Direct unavailable · choose the backup in Settings|直连暂不可用，请在设置的「连接方式」中选备用入口|直連暫不可用，請在設定中選備用連線|直接接続できません。設定で予備を選択してください|직접 연결 불가 · 설정에서 백업을 선택하세요|Sin conexión directa. Elige el respaldo en Ajustes|Connexion directe indisponible. Choisissez le secours dans Réglages|Direkt nicht verfügbar. Ersatz in Einstellungen wählen|Conexão direta indisponível. Selecione a reserva nos ajustes|Connessione diretta non disponibile. Scegli la riserva nelle impostazioni|В настройках выберите резервное подключение
 Use HTTPS with no path or /orange|请填写 HTTPS 地址，路径仅支持 /orange|請填寫 HTTPS 位址，路徑僅支援 /orange|HTTPS のパスは /orange のみ|HTTPS 주소 또는 /orange 경로만 지원|Usa HTTPS sin ruta o con /orange|HTTPS sans chemin ou avec /orange|HTTPS ohne Pfad oder mit /orange|Use HTTPS sem caminho ou /orange|HTTPS senza percorso o con /orange|HTTPS без пути или с /orange
 Voice model|语音模型|語音模型|音声モデル|음성 모델|Modelo de voz|Modèle vocal|Sprachmodell|Modelo de voz|Modello vocale|Голосовая модель
 Standard mode|标准模式|標準模式|標準|표준|Estándar|Standard|Standard|Padrão|Standard|Обычный режим
