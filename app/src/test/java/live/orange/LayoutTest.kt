@@ -17,7 +17,7 @@ import org.robolectric.annotation.GraphicsMode
 class LayoutApplication : android.app.Application() {
     override fun onCreate() {
         super.onCreate()
-        getSharedPreferences("orange",0).edit().putBoolean("lite",true).putBoolean("entered",true).commit()
+        getSharedPreferences("orange",0).edit().putBoolean("lite",true).putBoolean("entered",true).putBoolean("route06",true).commit()
     }
 }
 
@@ -40,6 +40,45 @@ class LayoutTest {
         }
     }
 
+    @Test fun holdingStillStartsFeedbackAndReleasingStopsIt() {
+        ui.mainClock.autoAdvance=false
+        ui.runOnIdle {ViewModelProvider(ui.activity)[Session::class.java].chooseLanguage(languages[1])}
+        ui.mainClock.advanceTimeBy(1100)
+        val motor=ui.activity.getSystemService(android.os.VibratorManager::class.java).defaultVibrator
+        val shadow=org.robolectric.Shadows.shadowOf(motor)
+        val pet=ui.onNodeWithContentDescription("轻点小橙转个圈")
+        pet.performTouchInput {down(center)}
+        ui.mainClock.advanceTimeBy(300)
+        assertTrue("Holding still should vibrate without touch slop",shadow.isVibrating)
+        pet.performTouchInput {moveBy(androidx.compose.ui.geometry.Offset(60f,20f),70L)}
+        ui.mainClock.advanceTimeBy(80)
+        assertTrue(shadow.isVibrating)
+        pet.performTouchInput {up()}
+        ui.runOnIdle {assertTrue("No extra tap after a hold",!shadow.isVibrating)}
+        pet.performTouchInput {down(center)};ui.mainClock.advanceTimeBy(300)
+        pet.performTouchInput {cancel()};ui.mainClock.advanceTimeBy(100)
+        assertTrue(!shadow.isVibrating)
+    }
+    @Test fun eachPresetHasItsOwnSampleAndSeparatePreviewControl() {
+        ui.mainClock.autoAdvance=false
+        val s=ui.runOnIdle {ViewModelProvider(ui.activity)[Session::class.java].apply { chooseLanguage(languages[1]) }}
+        ui.mainClock.advanceTimeBy(1100)
+        ui.onNodeWithContentDescription("语音与音色").performClick();snapshot("voices")
+        val samples=mutableSetOf<Int>()
+        ui.onNodeWithContentDescription("Gemini 4 Live").assertIsSelected()
+        ui.onNode(hasScrollAction() and hasAnyDescendant(hasContentDescription("试听 Zephyr")))
+            .performTouchInput { swipeUp() }
+        ui.mainClock.advanceTimeBy(1200)
+        for(name in listOf("Kore","Puck","Aoede","Charon","Fenrir","Zephyr")) {
+            ui.onNodeWithContentDescription("试听 $name").assertIsDisplayed()
+            val sample=ui.activity.assets.open("voices/$name.wav").use {it.readBytes()}
+            assertTrue(sample.size>96000 && String(sample,0,4)=="RIFF" && samples.add(sample.contentHashCode()))
+        }
+        ui.onNodeWithContentDescription("试听 Puck").performClick();ui.mainClock.advanceTimeBy(120)
+        ui.runOnIdle {assertTrue(s.voice=="Kore" && !s.active)}
+        ui.onNodeWithContentDescription("Aoede").performClick();ui.mainClock.advanceTimeBy(120)
+        ui.runOnIdle {assertTrue(s.voice=="Aoede" && !s.active)}
+    }
     @Test fun lightModeRendersPagesAndRestoresChat() {
         ui.mainClock.autoAdvance=false
         ui.runOnIdle {
@@ -53,6 +92,9 @@ class LayoutTest {
             val row=ui.onNodeWithText(name).assertIsSelected()
             val dy=row.fetchSemanticsNode().boundsInRoot.center.y-wheel.fetchSemanticsNode().boundsInRoot.center.y
             assertTrue("$name should be at the center, dy=$dy",kotlin.math.abs(dy)<4f)
+            val marker=ui.onNodeWithTag("language-marker").fetchSemanticsNode().boundsInRoot
+            assertTrue(marker.right<row.fetchSemanticsNode().boundsInRoot.center.x && marker.width>marker.height*3)
+            assertTrue(kotlin.math.abs(marker.center.y-wheel.fetchSemanticsNode().boundsInRoot.center.y)<4f)
         }
         centered("简体中文")
         wheel.performTouchInput { down(center);moveBy(androidx.compose.ui.geometry.Offset(0f,-106f),250L) }
@@ -99,6 +141,13 @@ class LayoutTest {
         ui.runOnIdle {assertTrue(s.lines.isEmpty() && s.inCall && fake.starts==1);fake.partial("海边的日落是什么颜色？")}
         dispatchVoice()
         snapshot("call")
+        val screen=pet.fetchSemanticsNode().boundsInRoot
+        val hang=ui.onNodeWithContentDescription("挂断").fetchSemanticsNode().boundsInRoot
+        val mute=ui.onNodeWithContentDescription("麦克风静音").fetchSemanticsNode().boundsInRoot
+        assertTrue("Call controls belong in the top right",mute.left>screen.center.x && hang.left>=mute.right && hang.bottom<screen.height*.25f)
+        pet.performTouchInput {down(center)};ui.mainClock.advanceTimeBy(320)
+        assertTrue("Holding must not shrink the fullscreen surface",screen==pet.fetchSemanticsNode().boundsInRoot)
+        pet.performTouchInput {up()};ui.mainClock.advanceTimeBy(240)
         ui.onNodeWithText("海边的日落是什么颜色？").assertIsDisplayed()
         ui.runOnIdle {s.accept(Event(input="海边的日落是什么颜色？"))};dispatchVoice();ui.mainClock.advanceTimeBy(100)
         ui.runOnIdle {s.accept(Event(output="像刚剥开的橘子，带一点粉色。"))}

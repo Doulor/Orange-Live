@@ -60,7 +60,8 @@ const kit = require('../.reference/skia/node_modules/canvaskit-wasm');
     paint.setShader(shader); board.drawRRect(sk.RRectXY(sk.XYWHRect(0,0,cw,ch),ch/2,ch/2),paint);
     paint.setShader(null); board.restore(); shader.delete(); scene.delete(); img.delete(); patch.delete();
     preview.flush(); const image=preview.makeImageSnapshot();
-    fs.mkdirSync('out',{recursive:true}); fs.writeFileSync('out/Orange-Live-0.4.0-lens.png',image.encodeToBytes());
+    const version=fs.readFileSync('app/build.gradle','utf8').match(/versionName\s+'([\d.]+)'/)[1];
+    fs.mkdirSync('out',{recursive:true}); fs.writeFileSync(`out/Orange-Live-${version}-lens.png`,image.encodeToBytes());
     image.delete(); preview.delete(); inset.delete(); underlay.delete(); card.delete();
   }
   lens.delete(); paint.delete(); surface.delete();

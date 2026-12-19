@@ -155,9 +155,11 @@ class UpgradeUiTest {
         ui.onNodeWithText("Choose a language").assertIsDisplayed()
         ui.onNodeWithText("简体中文").performClick();advance();tap("继续")
         ui.onNodeWithText("想聊点什么？").assertIsDisplayed()
+        ui.onNodeWithText("切换到直连？").assertIsDisplayed();tap("保留当前连接")
+        ui.onNodeWithText("切换到直连？").assertDoesNotExist()
         var attempted=false
         ui.runOnIdle { androidx.lifecycle.ViewModelProvider(ui.activity)[Session::class.java].admission={url,done->
-            attempted=url==DEFAULT_SERVER;done(null,401);null
+            attempted=url==WORKER_SERVER;done(null,401);null
         } }
         ui.onNode(hasSetTextAction()).performTextInput("测试");advance();tap("发送")
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();advance()

@@ -147,7 +147,7 @@ private class Land(context:Context) {
     val fx=LocalFeedback.current
     val scope=rememberCoroutineScope()
     val onSelect by rememberUpdatedState(select)
-    val muted=Soft;val orange=Orange
+    val orange=Orange
     BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
         val pitch=minOf(52.dp,maxHeight.coerceAtLeast(1.dp))
         val step=with(LocalDensity.current){pitch.roundToPx().coerceAtLeast(1)}
@@ -162,20 +162,8 @@ private class Land(context:Context) {
                 previous=slot;onSelect(choices[slot],false)
             }
         }
-        Box(Modifier.fillMaxWidth().height(pitch).background(orange.copy(.087f),CircleShape))
-        Canvas(Modifier.fillMaxSize()) {
-            val gap=step/6f
-            for(i in -24..24){
-                val y=center.y+i*gap
-                if(y<0f || y>size.height) continue
-                val length=when { i==0 -> 20.dp; i%6==0 -> 11.dp; else -> 5.dp }.toPx()
-                val tone=if(i==0) orange else muted.copy(.40f*(1f-abs(y-center.y)/center.y.coerceAtLeast(1f)).coerceIn(0f,1f))
-                for(side in listOf(-1,1)) {
-                    val x=if(side<0) 9.dp.toPx() else size.width-9.dp.toPx()
-                    drawLine(tone,Offset(x,y),Offset(x-side*length,y),if(i==0) 2.dp.toPx() else 1.dp.toPx(),StrokeCap.Round)
-                }
-            }
-        }
+        val markerInset=minOf(88.dp,maxWidth*.37f)
+        Box(Modifier.offset(x=-markerInset).size(17.dp,2.5.dp).background(orange,CircleShape).testTag("language-marker"))
         LazyColumn(Modifier.fillMaxSize().testTag("language-dial"),state=state,
             contentPadding=PaddingValues(vertical=inset),flingBehavior=rememberSnapFlingBehavior(state),
             horizontalAlignment=Alignment.CenterHorizontally) {
@@ -189,12 +177,12 @@ private class Land(context:Context) {
                             onSelect(lang,true)
                         }
                     },contentAlignment=Alignment.Center) {
-                    Text(lang.name,Modifier.graphicsLayer {
+                    Text(lang.name,Modifier.widthIn(max=(markerInset-14.dp).coerceAtLeast(1.dp)*2).graphicsLayer {
                         val offset=i-state.firstVisibleItemIndex-state.firstVisibleItemScrollOffset.toFloat()/step
                         alpha=(1f-abs(offset)*.32f).coerceIn(.13f,1f)
                         scaleX=(1f-abs(offset)*.117f).coerceAtLeast(.68f);scaleY=scaleX
                         if(!reduced) rotationX=(-offset*15f).coerceIn(-62f,62f)
-                    },color=if(current) Warm else Paper,fontWeight=if(current) FontWeight.SemiBold else FontWeight.Normal,fontSize=21.sp)
+                    },maxLines=1,overflow=TextOverflow.Ellipsis,color=if(current) Warm else Paper,fontWeight=if(current) FontWeight.SemiBold else FontWeight.Normal,fontSize=21.sp)
                 }
             }
         }

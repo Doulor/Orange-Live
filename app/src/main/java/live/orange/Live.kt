@@ -7,9 +7,12 @@ import java.util.Base64
 import kotlin.math.sqrt
 
 fun origin(value: String): String? {
-    val u = value.trim().toHttpUrlOrNull() ?: return null
+    val raw=value.trim()
+    // Validate the supplied path before OkHttp can normalise dot segments or backslashes.
+    if(!Regex("""https://[^/\\@?#\s]+(?:/orange)?/?""",RegexOption.IGNORE_CASE).matches(raw)) return null
+    val u = raw.toHttpUrlOrNull() ?: return null
     if (!u.isHttps || u.username.isNotEmpty() || u.password.isNotEmpty() || u.query != null ||
-        u.fragment != null || u.encodedPath != "/") return null
+        u.fragment != null || u.encodedPath !in setOf("/","/orange","/orange/")) return null
     return u.toString().removeSuffix("/")
 }
 
@@ -58,7 +61,8 @@ internal class VoiceGate(private val limit:Int=32000*12) {
         chunks.addLast(data.copyOf(n)); size+=n
         return true
     }
-    @Synchronized fun ready(write:(ByteArray,Int)->Boolean):Boolean {
+    fun ready(write:(ByteArray,Int)->Boolean)=ready(write,write)
+    @Synchronized fun ready(opening:(ByteArray,Int)->Boolean,write:(ByteArray,Int)->Boolean):Boolean {
         if(closed) return false
         // Combine queued 20ms chunks into at most 200ms per network frame.
         while(chunks.isNotEmpty()) {
@@ -70,7 +74,7 @@ internal class VoiceGate(private val limit:Int=32000*12) {
             val buffered=if(offset==0) chunks.removeFirst() else data
             val count=if(offset==0) buffered.size else offset
             size-=count
-            val ok=write(buffered,count); buffered.fill(0)
+            val ok=opening(buffered,count); buffered.fill(0)
             if(!ok) {close();return false}
         }
         sink=write;return true

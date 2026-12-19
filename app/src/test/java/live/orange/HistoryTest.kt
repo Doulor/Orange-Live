@@ -49,7 +49,7 @@ class HistoryTest {
         assertEquals("sample",pass.config.model);assertTrue(pass.access.startsWith("v1."))
         assertTrue(runCatching {parseAdmission(payload.replace("300","0"))}.isFailure)
         val req=admissionRequest(DEFAULT_SERVER)
-        assertEquals("POST",req.method);assertNull(req.header("Authorization"));assertEquals("/session",req.url.encodedPath)
+        assertEquals("POST",req.method);assertNull(req.header("Authorization"));assertEquals("/orange/session",req.url.encodedPath);assertEquals("/session",admissionRequest(WORKER_SERVER).url.encodedPath)
         var attempts=0
         session.admission={_,finish -> attempts++;finish(null,429);null}
         session.say("文字草稿");shadowOf(Looper.getMainLooper()).idle()
@@ -66,6 +66,20 @@ class HistoryTest {
         assertEquals("回答24",context.last().text);assertFalse(context.any {it.streaming || it.text.contains("草稿")})
         assertTrue(s.recentContext("https://other.example").isEmpty())
         s.newChat();assertTrue(s.recentContext().isEmpty())
+    }
+    @Test fun existingRoutesSurviveMigrationEvenWhenTheDirectProbeFails() {
+        val prefs=app.getSharedPreferences("orange",0)
+        for (old in listOf(null,WORKER_SERVER,"https://custom.example")) {
+            prefs.edit().clear().putBoolean("entered",true).putString("address",old).apply()
+            val s=Session(app);val saved=old ?: WORKER_SERVER
+            assertEquals(saved,s.address);assertTrue(s.suggestDirect)
+            s.admission={url,done -> assertEquals(DEFAULT_SERVER,url);done(null,200);null}
+            s.chooseRoute(true);shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(s.suggestDirect);assertEquals(saved,s.address)
+            val after=Session(app);assertEquals(saved,after.address);assertFalse(after.suggestDirect)
+        }
+        prefs.edit().clear().apply();val fresh=Session(app);fresh.enter();assertEquals(DEFAULT_SERVER,Session(app).address)
+        assertFalse(Session(app).suggestDirect)
     }
     @Test fun gestureHapticsDoNotDoubleFireOrSurviveCancel() {
         val events=mutableListOf<String>()

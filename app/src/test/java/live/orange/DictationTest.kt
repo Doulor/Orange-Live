@@ -39,9 +39,10 @@ internal class TestSocket(val req:Request,val events:WebSocketListener):WebSocke
     override fun send(bytes:ByteString)=error("binary frame")
     override fun close(code:Int,reason:String?)=true
     override fun cancel(){cancelled=true}
-    fun open(early:Boolean=false) {
+    fun open(early:Boolean=false,history:Boolean=false) {
         val r=Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("switch").code(101)
         if(early) r.header("X-Orange-Setup","1")
+        if(history) r.header("X-Orange-History","1")
         events.onOpen(this,r.build())
     }
     fun ready(){events.onMessage(this,"""{"setupComplete":{}}""")}
@@ -64,6 +65,66 @@ class DictationTest {
         dial={r,listener -> TestSocket(r,listener).also {sockets.add(it)}}
     }
     private fun tick()=shadowOf(Looper.getMainLooper()).idle()
+    @Test fun freshDirectEndpointAndSafeBasePath() {
+        val s=session();val direct="https://api.wnykrlly.cn/orange"
+        assertEquals(direct,s.address);assertEquals(direct,origin("$direct/"))
+        for(bad in listOf("$direct/x","$direct?key=x","$direct#x","https://name@host/orange","https://host/../orange")) assertNull(origin(bad))
+        assertEquals("$direct/session",admissionRequest(direct).url.toString())
+        assertTrue(parseAdmission("""{"access":"v1.${"a".repeat(50)}","expiresIn":900,"model":"test","voices":["Kore"]}""").valid)
+        s.beginMic();tick();assertEquals("$direct/live",sockets.single().req.url.toString());s.stop()
+    }
+    @Test fun networkHandoverRefreshesTicketButNeverUnmutesOrReplays() {
+        val s=session();s.beginMic(true);tick();val first=sockets.single()
+        first.open(true);first.ready();tick();s.toggleMute();s.networkChanged();tick()
+        assertEquals(2,admissions);assertTrue(s.inCall && s.micMuted && !s.listening)
+        val next=sockets.last();next.open(true);next.ready();tick();assertTrue(next.sent.isEmpty())
+        first.events.onMessage(first,"""{"serverContent":{"inputTranscription":{"text":"stale"}}}""");tick()
+        assertEquals("",s.liveDraft);s.stop();s.networkChanged();tick();assertEquals(2,admissions)
+    }
+    @Test fun selectedProfileMustBeAcknowledgedInsteadOfSilentlyUsingDefault() {
+        val s=session();s.selectMode(LiveMode.Deep);s.beginMic(true);tick();val ws=sockets.single()
+        assertEquals("deep",ws.req.header("X-Orange-Mode"));ws.open(true);tick();assertTrue(s.callFailed);s.stop()
+    }
+    @Test fun handshakeDeadlineIncludesSetupComplete() {
+        val s=session();s.beginMic(true);tick();sockets.single().open()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(8001))
+        assertTrue(s.callFailed && !s.listening);s.stop()
+    }
+    @Test fun backupAllowsTheMeasuredSlowSetupWithoutRelaxingTheDirectDeadline() {
+        val s=session();s.configure(WORKER_SERVER,"");tick();s.beginMic(true);tick()
+        val ws=sockets.single();ws.open(true)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(11180))
+        assertTrue(s.listening && s.connecting);ws.ready();tick();assertTrue(s.online);s.stop()
+        s.beginMic(true);tick();shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(12001))
+        assertTrue(s.callFailed && !s.listening);s.stop()
+    }
+    @Test fun renewedVoiceSeedsOnlyCompletedCurrentSiteTurnsBeforeNewAudio() {
+        val s=session();s.outbox.draft="unsent";s.beginMic(true);tick();val first=sockets.single()
+        assertNull(first.req.header("X-Orange-History"));first.open(true);first.ready();tick()
+        s.lines.add(Line(99,true,"unrelated",source=WORKER_SERVER))
+        s.accept(Event(input="上次",output="回答",done=true));s.accept(Event(input="半句话"))
+        s.networkChanged();tick();val next=sockets.last();assertEquals("1",next.req.header("X-Orange-History"))
+        captured(byteArrayOf(1,2),2);next.open(true,true);tick();assertTrue(next.sent.isEmpty())
+        next.ready();tick();assertEquals(2,next.sent.size)
+        val context=next.sent.first().getJSONObject("clientContent")
+        assertFalse(context.getBoolean("turnComplete"));val turns=context.getJSONArray("turns")
+        assertEquals(2,turns.length());assertEquals("user",turns.getJSONObject(0).getString("role"))
+        assertEquals("model",turns.getJSONObject(1).getString("role"))
+        assertTrue(context.toString().contains("上次") && context.toString().contains("回答"))
+        assertFalse(listOf("unsent","unrelated","半句话").any {context.toString().contains(it)})
+        assertTrue(next.sent.last().getJSONObject("realtimeInput").has("audio"))
+        next.ready();tick();assertEquals(2,next.sent.size);s.stop()
+    }
+    @Test fun normalTicketCloseRenewsWithoutReplayingAudioOrDraft() {
+        val s=session();s.outbox.draft="private draft";s.beginMic(true);tick();val first=sockets.single()
+        first.open(true);first.ready();tick();captured(byteArrayOf(1,2),2)
+        s.accept(Event(input="你好",output="早上好",done=true))
+        first.events.onClosing(first,1000,"");tick()
+        assertEquals(2,admissions);assertTrue(s.inCall && s.listening && s.connecting)
+        val next=sockets.last();next.open();next.ready();tick();assertTrue(s.online)
+        assertFalse(next.sent.any {it.has("realtimeInput")});assertEquals("private draft",s.outbox.draft)
+        first.events.onFailure(first,java.io.IOException(),null);tick();assertTrue(s.online);s.stop()
+    }
     @Test fun ordinaryVoiceSendsPcmBeforeAnyTranscriptAndNeverSubmitsAString() {
         val s=session();s.beginMic();assertTrue(s.connecting && s.listening)
         val raw=ByteArray(160000){(it*17).toByte()}
@@ -122,6 +183,27 @@ class DictationTest {
         captured(byteArrayOf(8,9),2);s.accept(Event(input="还是语音"));assertEquals("还是语音",s.callText)
         s.accept(Event(output="对",done=true));assertTrue(s.inCall && s.listening && s.online)
         assertTrue(ws.sent.last().getJSONObject("realtimeInput").has("audio"));assertEquals("",s.outbox.draft);s.stop()
+    }
+    @Test fun responseIsVisibleBeforeSpeakerStartsAndDoesNotEndCapture() {
+        val s=session();s.beginMic(true);tick();val ws=sockets.single();ws.open();ws.ready();tick()
+        s.accept(Event(output="你说"));assertEquals("Speaking",s.prompt())
+        s.accept(Event(output="得对。",done=true));assertEquals("Listening",s.prompt())
+        assertTrue(s.inCall && s.listening);assertEquals(1,starts);s.stop()
+    }
+    @Test fun inputDeltasArrivingAfterTheFirstReplyMustKeepTheEarlierPrefix() {
+        val s=session();s.beginMic(true);tick();val ws=sockets.single();ws.open();ws.ready();tick()
+        s.accept(Event(input="我想去"));s.accept(Event(output="不如"));s.accept(Event(input="海边。"))
+        assertEquals("不如",s.callText);assertFalse(s.callMine)
+        s.accept(Event(output="明天去。",done=true))
+        assertEquals(listOf("我想去海边。","不如明天去。"),s.lines.map {it.text})
+        s.accept(Event(input="好呀",output="出发！",done=true))
+        assertEquals("好呀",s.lines[2].text);assertTrue(s.lines.none {it.streaming});s.stop()
+    }
+    @Test fun delayedProviderPrefixDoesNotRewindTheVisibleLocalCaption() {
+        val s=session();s.beginMic(true);tick();val ws=sockets.single();ws.open();ws.ready();tick()
+        engine.partial("明天去公园");tick();s.accept(Event(input="明天"));assertEquals("明天去公园",s.callText)
+        s.accept(Event(input="去公园吗？"));assertEquals("明天去公园吗？",s.callText)
+        s.accept(Event(output="好",done=true));assertEquals("明天去公园吗？",s.lines.first().text);s.stop()
     }
     @Test fun previewNeverConnectsAndLateSubtitlesAreIgnored() {
         val s=session();s.set("preview",true);s.beginMic();val late=engine.partial

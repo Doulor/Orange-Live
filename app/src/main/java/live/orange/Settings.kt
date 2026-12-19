@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.*
 import kotlin.math.roundToInt
 
 enum class Page(val title:String) {
-    Settings("Settings"), Developer("Developer options"), Voice("Voice"), Language("Language"),
+    Settings("Settings"), Route("Connection"), Developer("Developer options"), Voice("Voice"), Language("Language"),
     Appearance("Appearance"), Sound("Sound & haptics"), Privacy("Privacy"), About("About Orange Live"),
     Clear("Clear chat"), Forget("Remove pairing")
 }
@@ -54,20 +54,36 @@ enum class Page(val title:String) {
                         Page.Settings -> {
                             RowItem(G.Globe,t("Language"),s.language.name){go(Page.Language)}
                             RowItem(G.Bars,t("Voice"),s.voice){go(Page.Voice)}
+                            RowItem(G.Link,t("Connection"),when(s.address) {
+                                DEFAULT_SERVER -> t("Direct")
+                                WORKER_SERVER -> "Cloudflare"
+                                else -> t("Custom")
+                            }){go(Page.Route)}
                             RowItem(G.Palette,t("Appearance"),t(if(s.enabled("lens")) "Lens" else "Plain")){go(Page.Appearance)}
                             RowItem(G.Sound,t("Sound & haptics")){go(Page.Sound)}
                             RowItem(G.Lock,t("Privacy")){go(Page.Privacy)}
                             RowItem(G.Info,t("About Orange Live"),BuildConfig.VERSION_NAME){go(Page.About)}
                         }
-                        Page.Developer -> Connection(s,::close){go(Page.Forget)}
+                        Page.Route,Page.Developer -> Connection(s,::close){go(Page.Forget)}
                         Page.Language -> Unit
                         Page.Voice -> {
                             RowItem(G.Globe,t("Language"),s.language.name){go(Page.Language)}
                             Caption(t("Live voice privacy"))
                             SwitchLine(s,"captions",t("Live captions"));SwitchLine(s,"play",t("Play AI voice"))
-                            Caption(t("Voice"))
-                            val voices=s.config?.voices ?: listOf("Kore","Puck","Aoede","Charon","Fenrir","Zephyr")
-                            voices.forEach { name -> RowItem(G.Bars,name,selected=name==s.voice){s.selectVoice(name)} }
+                            Caption(t("Voice model"))
+                            LiveMode.entries.forEach { mode ->
+                                val selected=mode==s.mode
+                                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(if(selected) Orange.copy(.12f) else Fog)
+                                    .semantics {this.selected=selected}.press(mode.title){s.selectMode(mode)}.padding(14.dp),
+                                    verticalAlignment=Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(if(mode==LiveMode.Standard) s.config?.model?.takeUnless {it=="gemini-4-live"} ?: mode.title else mode.title,color=Paper,fontSize=15.sp)
+                                        Text(t(mode.description),color=Soft,fontSize=13.sp,lineHeight=19.sp)
+                                    }
+                                    if(selected) IconLine(G.Check,Orange,18)
+                                }
+                            }
+                            VoiceList(s,page==Page.Voice)
                         }
                         Page.Appearance -> {
                             Caption(t("Theme"))
@@ -93,7 +109,10 @@ enum class Page(val title:String) {
                             }
                             SwitchLine(s,"reduced",t("Reduce motion"));SwitchLine(s,"lite",t("Power saver"))
                         }
-                        Page.Sound -> { SwitchLine(s,"sound",t("Sound effects"));SwitchLine(s,"haptic",t("Haptics")) }
+                        Page.Sound -> {
+                            SwitchLine(s,"sound",t("Sound effects"));SwitchLine(s,"haptic",t("Haptics"))
+                            SystemTouch(s)
+                        }
                         Page.Privacy -> {
                             Caption(t("Live voice privacy"))
                             Caption(t("History stays on this device"))
@@ -130,6 +149,26 @@ enum class Page(val title:String) {
     }
 }
 
+@Composable private fun SystemTouch(s:Session) {
+    val context=LocalContext.current
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var enabled by remember { mutableStateOf(systemTouchEnabled(context)) }
+    DisposableEffect(lifecycle) {
+        val observer=androidx.lifecycle.LifecycleEventObserver { _,event ->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) enabled=systemTouchEnabled(context)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    if(s.enabled("haptic")) {
+        Caption(s.t(if(enabled) "Hold Orange to feel a pulse" else "System touch feedback is off"))
+        RowItem(G.Sound,s.t("System sound settings")) {
+            runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_SOUND_SETTINGS)) }
+                .recoverCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS)) }
+        }
+    }
+}
+
 @Composable private fun MaterialDemo(s:Session) {
     val scene=rememberScene()
     val colors=remember {listOf(Color(0xFFFF8352),Color(0xFFFFC17A),Color(0xFFB698FF),Color(0xFF638FFF))}
@@ -153,15 +192,54 @@ enum class Page(val title:String) {
     }
 }
 
+@Composable private fun VoiceList(s:Session,visible:Boolean) {
+    val assets=LocalContext.current.assets
+    val preview=remember(assets){VoicePreview(assets)}
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle,preview,visible) {
+        val observer=androidx.lifecycle.LifecycleEventObserver { _,event ->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE) preview.stop()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {lifecycle.removeObserver(observer);preview.stop()}
+    }
+    val names=s.config?.voices ?: sampleVoices
+    if(names.any {it in sampleVoices}) Caption(s.t("Voice samples"))
+    if(preview.unavailable) Caption(s.t("Audio unavailable"))
+    names.forEach { name ->
+        val current=s.voice==name
+        val playing=preview.active==name
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(if(current) Orange.copy(.12f) else Fog),verticalAlignment=Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).heightIn(min=54.dp).semantics {selected=current}.press(name,visible){
+                s.selectVoice(name);preview.play(name)
+            }.padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically) {
+                IconLine(if(current) G.Check else G.Bars,if(current) Orange else Soft,19)
+                Spacer(Modifier.width(13.dp))
+                Text(name,color=Paper,fontSize=16.sp,fontWeight=if(current) FontWeight.SemiBold else FontWeight.Normal,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+            if(name in sampleVoices && visible) {
+                Round(if(playing) G.Stop else G.Play,"${s.t(if(playing) "Stop playback" else "Preview voice")} $name",
+                    Modifier.padding(end=6.dp),fill=if(playing) Orange else Color.Transparent,tint=if(playing) Ink else Warm) {
+                    if(playing) preview.stop() else preview.play(name)
+                }
+            }
+        }
+    }
+    if(names.any {it in sampleVoices}) Caption("Google Cloud · Chirp 3 HD · cmn-CN\n"+s.t("Reference samples"))
+}
+
 @Composable private fun Connection(s:Session,close:()->Unit,forget:()->Unit) {
     var url by remember {mutableStateOf(s.address)}
     var access by remember {mutableStateOf("")}
     val keyboard=LocalFocusManager.current
     val t=s::t
     Column {
-        OutlinedTextField(url,{url=it.trim();access=""},label={Text("Worker HTTPS")},singleLine=true,enabled=!s.checking,
+        RowItem(G.Link,t("Direct (recommended)"),selected=url==DEFAULT_SERVER){if(!s.checking){url=DEFAULT_SERVER;access=""}}
+        Spacer(Modifier.height(8.dp))
+        RowItem(G.Link,t("Cloudflare Worker (backup)"),selected=url==WORKER_SERVER){if(!s.checking){url=WORKER_SERVER;access=""}}
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(url,{url=it.trim();access=""},label={Text("HTTPS")},singleLine=true,enabled=!s.checking,
             keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri,imeAction=ImeAction.Next),modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(17.dp))
-        RowItem(G.Link,t("Use default")){url=DEFAULT_SERVER;access=""}
     }
     Caption(t("Automatic access by default"))
     OutlinedTextField(access,{access=it.take(4096)},label={Text(t("Access token"))},singleLine=true,enabled=!s.checking,

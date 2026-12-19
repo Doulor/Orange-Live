@@ -74,25 +74,23 @@ import kotlin.math.*
         Pet(s,true,Modifier.fillMaxSize())
         val short=maxHeight<500.dp
         val status=s.prompt()
-        Column(Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal=26.dp).height(maxHeight*.43f),horizontalAlignment=Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(if(short) 4.dp else 18.dp))
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal))
+            .fillMaxWidth().height(maxHeight*(if(short) .53f else .43f)),horizontalAlignment=Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth().padding(start=8.dp,end=12.dp,top=if(short) 2.dp else 8.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                if(s.live) Round(G.Chevron,t("Return to chat"),size=48,fill=Color.Transparent){s.presentCall(false)}
                 Box(Modifier.size(7.dp).background(if(active) Orange else Soft,CircleShape))
-                Text(t(status),fontSize=14.sp,color=Soft)
+                Text(t(status),Modifier.weight(1f),fontSize=14.sp,color=Soft,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                if(s.callFailed) Round(G.Retry,t("Reconnect"),size=48,action=retry) else MuteButton(s,48)
+                HangButton(s,48)
             }
-            Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) {
+            Box(Modifier.fillMaxWidth().padding(horizontal=24.dp).weight(1f),contentAlignment=Alignment.Center) {
                 if(s.callText.isBlank()) Text(t(if(s.callFailed) "Reconnect" else if(s.micMuted) "Muted" else "What’s on your mind?"),color=Paper,fontSize=22.sp,textAlign=TextAlign.Center)
                 else key(s.callMine,s.turnNumber) { CaptionStage(s,s.callText,!short,Modifier.heightIn(max=this@BoxWithConstraints.maxHeight*.26f)) }
             }
             if(s.notice.isNotBlank()) Text(s.notice,color=Warm,fontSize=13.sp,textAlign=TextAlign.Center,maxLines=2)
         }
-        if(s.live) Round(G.Chevron,t("Return to chat"),Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=12.dp,top=if(short) 0.dp else 6.dp),fill=Color.Transparent){s.presentCall(false)}
-        if(active) Wave(s,Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(if(short) 57.dp else 123.dp))
-        Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=if(short) 6.dp else 24.dp)
-            .clip(CircleShape).background(Ink.copy(.94f)).padding(6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            if(s.callFailed) Round(G.Retry,t("Reconnect"),size=50,action=retry) else MuteButton(s,50)
-            HangButton(s,50)
-        }
+        if(active) Wave(s,Modifier.align(Alignment.BottomCenter).navigationBarsPadding().fillMaxWidth().height(if(short) 57.dp else 123.dp))
     }
 }
 

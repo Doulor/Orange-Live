@@ -9,8 +9,8 @@ android {
         applicationId 'live.orange'
         minSdk 26
         targetSdk 34
-        versionCode 4
-        versionName '0.4.0'
+        versionCode 6
+        versionName '0.6.0'
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/orangeAssets'))
     sourceSets.main.assets.srcDir(rootProject.file('.reference/asr04/assets'))
@@ -87,8 +87,8 @@ tasks.register('orangeAssets') {
                 fragment = fragment.replace('aura = nebula(p, rc, stir);', '''
                     vec3 field = nebula(p,rc,stir);
                     float tone = dot(field,vec3(0.30,0.56,0.14));
-                    aura = mix(petBody,petPearl,smoothstep(0.15,0.95,tone)*0.77);
-                    aura += (tone-0.48)*0.17;''')
+                    aura = mix(petBody,petPearl,smoothstep(0.15,0.95,tone)*0.62);
+                    aura += (tone-0.48)*0.11;''')
                     .replace('vec3 line = orbTone(mix(P_TEAL, P_GREEN, 0.4) * 0.92);','vec3 line = petInk;')
                     .replace('ink = mix(ink, P_WHITE, smoothstep(-0.02, -0.07, d) * 0.7);','ink = petInk;')
                     .replace('orbTone(mix(P_WHITE, P_GREEN, 0.1)), smoothstep(0.008, -0.008, md) * mouth);', '''petInk, smoothstep(0.008, -0.008, md) * mouth);

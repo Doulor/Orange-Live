@@ -42,7 +42,14 @@ private object Vault {
     }
 }
 
-const val DEFAULT_SERVER="https://orangelive.doulor.cn"
+const val DEFAULT_SERVER="https://api.wnykrlly.cn/orange"
+const val WORKER_SERVER="https://orangelive.doulor.cn"
+
+enum class LiveMode(val wire:String,val title:String,val description:String) {
+    Standard("standard","Gemini 4 Live","Standard mode"),
+    Deep("deep","Gemini 3.8 Live Extended Thinking","Deep mode · slower first reply"),
+    Companion("companion","Gemini 2.5 Flash Native Audio Dialog","Companion mode · expressive, proactive audio")
+}
 const val REPOSITORY="https://github.com/Doulor/Orange-Live"
 private const val FAILED="Connection failed · try again"
 private const val TIMEOUT="Connection timed out"
@@ -69,9 +76,13 @@ class Session(app:Application) : AndroidViewModel(app) {
     private val prefs=app.getSharedPreferences("orange",Context.MODE_PRIVATE)
     private val main=Handler(Looper.getMainLooper())
     private val net=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .connectTimeout(10,TimeUnit.SECONDS).readTimeout(15,TimeUnit.SECONDS).pingInterval(20,TimeUnit.SECONDS).build()
-    internal var admission:Admit=net::admit
-    internal var dial:(Request,WebSocketListener)->WebSocket=net::newWebSocket
+        .connectTimeout(8,TimeUnit.SECONDS).readTimeout(8,TimeUnit.SECONDS).callTimeout(8,TimeUnit.SECONDS).pingInterval(20,TimeUnit.SECONDS).build()
+    // A measured Worker upgrade can exceed eight seconds. Never extend the direct route or the PCM budget.
+    private val backupNet=net.newBuilder().connectTimeout(12,TimeUnit.SECONDS).readTimeout(12,TimeUnit.SECONDS)
+        .callTimeout(12,TimeUnit.SECONDS).build()
+    private fun transport(url:String)=if(url==WORKER_SERVER) backupNet else net
+    internal var admission:Admit={url,done -> transport(url).admit(url,done)}
+    internal var dial:(Request,WebSocketListener)->WebSocket={req,listener -> transport(address).newWebSocket(req,listener)}
     internal var recorder:(Duplex,(ByteArray,Int)->Unit)->Unit={device,send->device.capture(send)}
     private var ticket:Admission?=null
     private var ticketSite=""
@@ -97,7 +108,23 @@ class Session(app:Application) : AndroidViewModel(app) {
     }
     fun t(key:String)=language.text(key)
     private val savedOrigin=origin(prefs.getString("address",null).orEmpty())
-    var address by mutableStateOf(savedOrigin ?: DEFAULT_SERVER); private set
+    // Version 0.5 had an implicit Worker default: no address key did not mean a fresh install.
+    private val upgrading=!prefs.getBoolean("route06",false) && (!first || savedOrigin!=null)
+    var address by mutableStateOf(savedOrigin ?: if(upgrading) WORKER_SERVER else DEFAULT_SERVER); private set
+    var suggestDirect by mutableStateOf(upgrading && address!=DEFAULT_SERVER); private set
+    init {
+        if(!suggestDirect) prefs.edit().putBoolean("route06",true).apply()
+        else if(savedOrigin==null) prefs.edit().putString("address",address).apply()
+    }
+    fun chooseRoute(direct:Boolean) {
+        suggestDirect=false
+        prefs.edit().putBoolean("route06",true).apply()
+        if(direct) configure(DEFAULT_SERVER,"")
+    }
+    var mode by mutableStateOf(LiveMode.entries.firstOrNull {it.wire==prefs.getString("mode",null)} ?: LiveMode.Standard); private set
+    fun selectMode(value:LiveMode) {
+        if(mode!=value) {stop();mode=value;prefs.edit().putString("mode",value.wire).apply()}
+    }
     private var token by mutableStateOf(if(savedOrigin==null) "" else Vault.open(prefs.getString("access",null).orEmpty()))
     val paired get()=token.isNotBlank()
     val local get()=enabled("preview")
@@ -169,8 +196,66 @@ class Session(app:Application) : AndroidViewModel(app) {
     var turnNumber by mutableLongStateOf(0L);private set
     val live get()=listening || micMuted
     private var providerInput=""
-    private var answering=false
-    private var gate:VoiceGate?=null
+    internal var answering by mutableStateOf(false);private set
+    @Volatile private var gate:VoiceGate?=null
+    private var uplink:LiveUplink?=null
+    private var attemptId=0L
+    private var reconnectAt:Long?=null
+    // Only pairs actually completed during this call, never a saved draft or a partial transcript.
+    private val completedVoice=ArrayDeque<Pair<Long,Long>>()
+    private fun voiceHistory():String? {
+        if(!live || !enabled("captions") || completedVoice.isEmpty()) return null
+        val rows=recentContext().associateBy { it.id }
+        val turns=org.json.JSONArray()
+        for((input,output) in completedVoice) {
+            val user=rows[input] ?: continue
+            val model=rows[output] ?: continue
+            if(user.text.isBlank() || model.text.isBlank()) continue
+            for(row in listOf(user,model)) {
+                val parts=org.json.JSONArray().put(org.json.JSONObject().put("text",row.text))
+                turns.put(org.json.JSONObject().put("role",if(row.mine) "user" else "model").put("parts",parts))
+            }
+        }
+        if(turns.length()==0) return null
+        val content=org.json.JSONObject().put("turns",turns).put("turnComplete",false)
+        return org.json.JSONObject().put("clientContent",content).toString()
+    }
+    private val connectivity=app.getSystemService(android.net.ConnectivityManager::class.java)
+    private var route=runCatching {connectivity?.activeNetwork}.getOrNull()
+    private var lostNetwork=false
+    private val networkObserver=object:android.net.ConnectivityManager.NetworkCallback(){
+        override fun onAvailable(network:android.net.Network) {
+            main.post {
+                val changed=lostNetwork || (route!=null && route!=network)
+                route=network;lostNetwork=false
+                if(changed) networkChanged()
+            }
+        }
+        override fun onLost(network:android.net.Network) {
+            main.post {if(route==network){route=null;lostNetwork=true;ticket=null}}
+        }
+    }
+    init {runCatching {connectivity?.registerDefaultNetworkCallback(networkObserver)}}
+    internal fun networkChanged() {
+        ticket=null
+        if(!local && live && (online || connecting)) reconnect(true)
+    }
+    private fun reconnect(handover:Boolean=false) {
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(!handover && reconnectAt?.let {now-it<8000L}==true) {fail(FAILED);return}
+        reconnectAt=now
+        // Keep the recorder, mute state, current chat and unsent keyboard draft. Never replay a sent frame.
+        request?.cancel();request=null
+        socket?.cancel();socket=null;ticket=null
+        val previous=gate
+        gate=if(listening) VoiceGate() else null
+        previous?.close();uplink?.close();uplink=null
+        audio?.interrupt();speaking=false;answering=false;mutedTurn=false;skipLocal=false
+        if(online) {commitVoiceInput();finishTurn();saveChat()}
+        resetCaptionStream();online=false;callFailed=false;callText="";callMine=true
+        notice=t("Reconnecting…")
+        connect()
+    }
     private val replyTimeout=Runnable { if(waiting) fail(TIMEOUT) }
     private val idle=Runnable { if(online && !live && !speaking && !waiting) stop() }
     val active get()=online || connecting || live || inCall
@@ -180,7 +265,10 @@ class Session(app:Application) : AndroidViewModel(app) {
     fun clear() {stop();lines.clear();outbox.draft="";saveChat();notice=""}
     fun disconnect() {
         stop();ticket=null;token="";address=DEFAULT_SERVER;config=null;notice="";set("preview",false)
-        prefs.edit().remove("access").remove("address").remove("config").apply()
+        prefs.edit().apply {
+            prefs.all.keys.filter {it.startsWith("access:")}.forEach {remove(it)}
+            remove("access");remove("address");remove("config");putBoolean("route06",true)
+        }.apply()
     }
     private fun scheduleIdle() {main.removeCallbacks(idle);if(online && !live) main.postDelayed(idle,60000L)}
     private fun awaitReply(value:Boolean) {
@@ -195,12 +283,12 @@ class Session(app:Application) : AndroidViewModel(app) {
     }
     private fun releaseMic() {
         micEpoch++;subtitleEpoch++
-        gate?.close();gate=null
+        gate?.close();gate=null;uplink?.close();uplink=null
         subtitles?.cancel();subtitles=null
         audio?.mute();listening=false
     }
     fun stop() {
-        generation++;request?.cancel();request=null
+        generation++;attemptId++;reconnectAt=null;completedVoice.clear();request?.cancel();request=null
         if(live && online) commitVoiceInput()
         releaseMic();micMuted=false;inCall=false;callFailed=false
         providerInput="";liveDraft="";callText="";callMine=true;answering=false;skipLocal=false
@@ -230,16 +318,17 @@ class Session(app:Application) : AndroidViewModel(app) {
     }
     private fun fetch(url:String,auth:String,ok:(Gateway,String)->Unit) {
         if(auth.isBlank() || auth.any { it.code !in 33..126 }) {fail(AUTH);return}
-        val g=generation;checking=true
+        val g=generation;val id=attemptId;checking=true
         val req=Request.Builder().url("$url/config").header("Authorization","Bearer $auth").build()
-        request=net.newCall(req).apply {
+        request=transport(url).newCall(req).apply {
             enqueue(object:Callback {
-                override fun onFailure(call:Call,e:IOException) {deliver(g){fail(FAILED)}}
+                override fun onFailure(call:Call,e:IOException) {deliver(g){if(id==attemptId) fail(FAILED)}}
                 override fun onResponse(call:Call,response:Response) {
                     val cfg=runCatching { response.use {
                         check(it.isSuccessful);val raw=it.body!!.string();parseConfig(raw) to raw
                     }}.getOrNull()
                     deliver(g) {
+                        if(id!=attemptId) return@deliver
                         checking=false;request=null
                         if(cfg==null && connecting && paired && response.code in listOf(401,403)) renewAccess()
                         else if(cfg==null) fail(if(response.code in listOf(401,403)) AUTH else FAILED)
@@ -257,12 +346,14 @@ class Session(app:Application) : AndroidViewModel(app) {
         prefs.edit().putString("voice",voice).putString("config",json).apply()
     }
     fun configure(raw:String,access:String,success:()->Unit={}) {
-        val url=origin(raw) ?: run {notice=t("Use an HTTPS origin without a path");return}
-        val auth=accessFor(address,url,token,access)
+        val url=origin(raw) ?: run {notice=t("Use HTTPS with no path or /orange");return}
+        val saved=if(url==address) token else Vault.open(prefs.getString("access:$url",null).orEmpty())
+        val auth=access.trim().ifEmpty {saved}
         stop();notice=""
         if(auth.isBlank()) {
             checking=true
             requestAdmission(url) { pass ->
+                preservePairing(url)
                 address=url;token="";set("preview",false)
                 prefs.edit().putString("address",url).remove("access").apply()
                 rememberConfig(pass.config);notice=t("Connected");success()
@@ -272,10 +363,17 @@ class Session(app:Application) : AndroidViewModel(app) {
         fetch(url,auth) { cfg,_ ->
             val sealed=runCatching { Vault.seal(auth) }.getOrNull()
             if(sealed==null) {fail("Unable to save securely");return@fetch}
+            preservePairing(url)
             address=url;token=auth;set("preview",false)
             prefs.edit().putString("address",url).putString("access",sealed).apply()
             rememberConfig(cfg);notice=t("Connected");success()
         }
+    }
+    private fun preservePairing(destination:String) {
+        if(address!=destination && paired) prefs.getString("access",null)?.let {
+            prefs.edit().putString("access:$address",it).apply()
+        }
+        prefs.edit().remove("access:$destination").apply()
     }
     private fun devices():Duplex {
         val g=generation
@@ -288,7 +386,12 @@ class Session(app:Application) : AndroidViewModel(app) {
     }
     private fun openGate():Boolean {
         val ws=socket ?: return false
-        val ok=gate?.ready { bytes,n -> ws.queueSize()<640000 && ws.send(audioFrame(bytes,n)) } ?: true
+        val valve=gate ?: return true
+        val send:(ByteArray,Int)->Boolean={bytes,n -> ws.send(audioFrame(bytes,n))}
+        // Keep OkHttp's irrevocable queue small. Opening PCM bypasses live drop-oldest policy.
+        val active=LiveUplink({ws.queueSize()>=4096},send)
+        uplink=active
+        val ok=valve.ready(send,active::send)
         if(!ok) fail(FAILED)
         return ok
     }
@@ -323,7 +426,8 @@ class Session(app:Application) : AndroidViewModel(app) {
             recorder(devices()) {bytes,n ->
                 if(id==micEpoch) {
                     // Live always wins. The second consumer can stall or disappear without owning the mic.
-                    if(queue?.send(bytes,n)==false) deliver(g){if(gate===queue) fail(TIMEOUT)}
+                    val current=gate
+                    if(current?.send(bytes,n)==false) deliver(g){if(gate===current) fail(TIMEOUT)}
                     if(!skipLocal && captioner!=null) runCatching {captioner.push(bytes,n)}
                 }
             }
@@ -339,10 +443,12 @@ class Session(app:Application) : AndroidViewModel(app) {
         if(liveDraft.isBlank()) turnNumber++
         liveDraft=text;callMine=true;callText=text
     }
-    private fun commitVoiceInput() {
+    private fun commitVoiceInput(final:Boolean=true) {
         val text=providerInput.ifBlank {liveDraft}.trim()
         if(text.isNotEmpty() && enabled("captions") && !local && myTurn==null) transcript(true,text)
-        liveDraft="";providerInput=""
+        liveDraft=""
+        // Keep the provider prefix while answering: transcription and response streams arrive independently.
+        if(final) providerInput=""
     }
     private fun resetCaptionStream() {
         subtitleEpoch++;subtitles?.reset()
@@ -369,7 +475,7 @@ class Session(app:Application) : AndroidViewModel(app) {
     }
     internal fun accept(e:Event) {
         if(e.ready && connecting) {
-            online=true;connecting=false
+            online=true;connecting=false;notice=""
             if(!openGate()) return
             flushText()
         }
@@ -385,7 +491,7 @@ class Session(app:Application) : AndroidViewModel(app) {
             if(!live) transcript(true,e.input)
             else if(!answering) {
                 providerInput=mergeDelta(providerInput,e.input)
-                showInput(providerInput)
+                if(!liveDraft.startsWith(providerInput)) showInput(providerInput)
             } else {
                 // Some providers send the final input transcript after the first audio packet.
                 providerInput=mergeDelta(providerInput,e.input)
@@ -400,7 +506,7 @@ class Session(app:Application) : AndroidViewModel(app) {
         }
         if(response && !e.interrupted && !mutedTurn) {
             if(live && !answering) {
-                answering=true;skipLocal=true;commitVoiceInput();resetCaptionStream()
+                answering=true;skipLocal=true;commitVoiceInput(final=false);resetCaptionStream()
                 callMine=false;callText=""
             }
             if(enabled("captions") && e.output.isNotBlank()) {
@@ -410,8 +516,14 @@ class Session(app:Application) : AndroidViewModel(app) {
             if(enabled("play")) e.audio.forEach {devices().enqueue(it)}
         }
         if(e.done) {
+            audio?.endTurn()
             if(live) {
                 commitVoiceInput();answering=false;skipLocal=speaking;resetCaptionStream()
+                val user=myTurn;val model=aiTurn
+                if(!e.interrupted && !mutedTurn && user!=null && model!=null) {
+                    if(completedVoice.size==8) completedVoice.removeFirst()
+                    completedVoice.addLast(user to model)
+                }
             }
             finishTurn();saveChat();mutedTurn=false
             // turnComplete is not end-of-session. The same recorder and WebSocket stay alive.
@@ -419,10 +531,14 @@ class Session(app:Application) : AndroidViewModel(app) {
     }
     private fun requestAdmission(url:String,ok:(Admission)->Unit) {
         val g=generation
+        val id=attemptId
         request=admission(url) { pass,code -> deliver(g) {
+            if(attemptId!=id) return@deliver
             checking=false;request=null
             if(pass==null) fail(when(code) {
-                401,403,404,405,503 -> "Automatic access unavailable"
+                200,404,405 -> if(url==DEFAULT_SERVER) "Direct unavailable · choose the backup in Settings" else "Automatic access unavailable"
+                401,403 -> "Automatic access unavailable"
+                503 -> "Busy · try again shortly"
                 429 -> "Busy · try again shortly"
                 else -> FAILED
             }) else {ticketSite=url;ticket=pass;ok(pass)}
@@ -436,6 +552,9 @@ class Session(app:Application) : AndroidViewModel(app) {
     }
     private fun connect(retry:Boolean=false) {
         connecting=true;retried=retry
+        val id=++attemptId
+        val deadline=if(address==WORKER_SERVER) 12000L else 8000L
+        main.postDelayed({if(attemptId==id && connecting) fail(TIMEOUT)},deadline)
         val cached=config
         val pass=ticket?.takeIf {it.valid && address==ticketSite}
         if(!paired && pass!=null) openSocket(pass.config,pass.access,true)
@@ -446,38 +565,69 @@ class Session(app:Application) : AndroidViewModel(app) {
     private fun openSocket(cfg:Gateway,access:String,temporary:Boolean) {
         val g=generation
         resumeContext=outbox.staged
+        val selectedMode=mode
+        val seed=if(reconnectAt!=null && !outbox.staged) voiceHistory() else null
         val req=Request.Builder().url(address.replaceFirst("https:","wss:")+"/live")
             .header("Authorization","Bearer $access").apply {
+                if(seed!=null) header("X-Orange-History","1")
+                if(selectedMode!=LiveMode.Standard) header("X-Orange-Mode",selectedMode.wire)
                 if(voice.matches(Regex("[a-zA-Z0-9_-]{1,64}"))) {
                     header("X-Orange-Voice",voice);header("X-Orange-Language",language.tag)
                 }
             }.build()
         val frame=setup(cfg,voice,language.tag)
         socket=dial(req,object:WebSocketListener(){
+            private var acceptsHistory=false
             override fun onOpen(webSocket:WebSocket,response:Response) {
+                if(selectedMode!=LiveMode.Standard && response.header("X-Orange-Mode")!=selectedMode.wire) {
+                    deliver(g){if(socket===webSocket) fail("Model unavailable · try standard mode")};return
+                }
+                acceptsHistory=seed!=null && response.header("X-Orange-History")=="1"
                 if(response.header("X-Orange-Setup")!="1" && !webSocket.send(frame)) deliver(g){if(socket===webSocket) fail(FAILED)}
             }
             override fun onMessage(webSocket:WebSocket,bytes:ByteString)=onMessage(webSocket,bytes.utf8())
             override fun onMessage(webSocket:WebSocket,text:String) {
                 val e=runCatching {parseEvent(text)}.getOrNull()
-                deliver(g) {if(socket===webSocket) {if(e==null) {invalidateConfig();fail(FAILED)} else accept(e)}}
+                deliver(g) {
+                    if(socket!==webSocket) return@deliver
+                    if(e==null) {
+                        invalidateConfig()
+                        fail(if(connecting && selectedMode!=LiveMode.Standard) "Model unavailable · try standard mode" else FAILED)
+                        return@deliver
+                    }
+                    // Do not send to older servers. Seed once, before openGate drains the new PCM.
+                    if(e.ready && connecting && acceptsHistory && seed!=null && voiceHistory()==seed && !webSocket.send(seed)) {
+                        fail(FAILED);return@deliver
+                    }
+                    accept(e)
+                }
             }
-            override fun onClosing(webSocket:WebSocket,code:Int,reason:String) {deliver(g){if(socket===webSocket) {if(connecting) invalidateConfig();fail(FAILED)}}}
+            override fun onClosing(webSocket:WebSocket,code:Int,reason:String) {
+                webSocket.close(1000,null)
+                deliver(g){
+                    if(socket!==webSocket) return@deliver
+                    if(online && live && (code==1000 && temporary || code==1011)) reconnect()
+                    else {if(connecting) invalidateConfig();fail(if(selectedMode!=LiveMode.Standard) "Model unavailable · try standard mode" else FAILED)}
+                }
+            }
             override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?) {
                 deliver(g) {
                     if(socket!==webSocket) return@deliver
                     // A transport failure does not revoke a valid, origin-bound admission.
                     if(connecting && response!=null && response.code !in listOf(401,403,429)) invalidateConfig()
-                    if(connecting && !retried && response?.code in listOf(401,403)) renewAccess()
+                    if(online && live && response==null) reconnect()
+                    else if(connecting && !retried && response?.code in listOf(401,403)) renewAccess()
                     else if(temporary && response?.code in listOf(401,403)) {ticket=null;fail("Automatic access unavailable")}
-                    else if(response?.code==429) fail("Busy · try again shortly")
+                    else if(response?.code in listOf(429,503)) fail("Busy · try again shortly")
+                    else if(selectedMode!=LiveMode.Standard && response?.code in listOf(400,422,502)) fail("Model unavailable · try standard mode")
                     else fail(FAILED)
                 }
             }
         })
-        val attempt=socket
-        main.postDelayed({if(g==generation && socket===attempt && connecting) fail(TIMEOUT)},18000L)
     }
     private fun invalidateConfig() {config=null;ticket=null;prefs.edit().remove("config").apply()}
-    override fun onCleared() {stop();speech.close();main.removeCallbacksAndMessages(null);net.connectionPool.evictAll()}
+    override fun onCleared() {
+        runCatching {connectivity?.unregisterNetworkCallback(networkObserver)}
+        stop();speech.close();main.removeCallbacksAndMessages(null);net.connectionPool.evictAll()
+    }
 }

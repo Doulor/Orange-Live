@@ -24,7 +24,7 @@ internal fun admissionRequest(server:String):Request {
 internal fun parseAdmission(raw:String):Admission {
     val obj=JSONObject(raw)
     val access=obj.getString("access")
-    require(obj.getInt("expiresIn") in 1..600 && access.startsWith("v1.") && access.length in 48..512 && access.all {it.code in 33..126})
+    require(obj.getInt("expiresIn") in 1..900 && access.startsWith("v1.") && access.length in 48..512 && access.all {it.code in 33..126})
     return Admission(parseConfig(raw),access,obj.getInt("expiresIn"))
 }
 

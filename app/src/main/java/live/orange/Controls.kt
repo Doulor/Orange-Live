@@ -40,6 +40,12 @@ internal class PetHaptics(private val single:()->Unit,private val begin:()->Unit
     fun stop(){if(active){active=false;end()}}
 }
 
+@Suppress("DEPRECATION")
+internal fun systemTouchEnabled(context:Context):Boolean = runCatching {
+    android.provider.Settings.System.getInt(context.contentResolver,android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED,1)!=0 &&
+        android.provider.Settings.System.getInt(context.contentResolver,"haptic_feedback_intensity",1)!=0
+}.getOrDefault(true)
+
 class Feedback(private val view:View,val s:Session) {
     @Suppress("DEPRECATION")
     private val motor by lazy {
@@ -50,13 +56,13 @@ class Feedback(private val view:View,val s:Session) {
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
     @Suppress("DEPRECATION")
     private fun vibrate(drag:Boolean) {
-        if(!s.enabled("haptic") || !view.isHapticFeedbackEnabled) return
+        if(!s.enabled("haptic") || !view.isHapticFeedbackEnabled || !systemTouchEnabled(view.context)) return
         runCatching {
             val vibrator=motor?.takeIf {it.hasVibrator()} ?: return
             val effect=when {
-                !drag -> android.os.VibrationEffect.createOneShot(19L,112)
-                vibrator.hasAmplitudeControl() -> android.os.VibrationEffect.createWaveform(longArrayOf(24,42,27,34),intArrayOf(42,24,39,26),0)
-                else -> android.os.VibrationEffect.createWaveform(longArrayOf(0,16,47),0)
+                !drag -> android.os.VibrationEffect.createOneShot(20L,153)
+                vibrator.hasAmplitudeControl() -> android.os.VibrationEffect.createWaveform(longArrayOf(28,40,30,46),intArrayOf(151,56,121,41),0)
+                else -> android.os.VibrationEffect.createWaveform(longArrayOf(0,24,42),0)
             }
             if(android.os.Build.VERSION.SDK_INT>=33) vibrator.vibrate(effect,android.os.VibrationAttributes.Builder().setUsage(android.os.VibrationAttributes.USAGE_TOUCH).build())
             else vibrator.vibrate(effect,touch)

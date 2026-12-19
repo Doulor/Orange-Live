@@ -5,6 +5,11 @@ import org.junit.Test
 import androidx.compose.ui.graphics.luminance
 
 class MotionTest {
+    @Test fun orangeIsSaturatedEvenInTheHighlight() {
+        val tint=petTints.first()
+        assertTrue(tint.body.red>.97f && tint.body.green in .39f.. .55f && tint.body.blue<.10f)
+        assertTrue(tint.pearl.green<.78f && tint.pearl.blue<.32f)
+    }
     @Test fun lightCompanionsHaveDistinctReadableFaces() {
         assertEquals(6,petTints.map {it.body}.distinct().size)
         for(tint in petTints) {

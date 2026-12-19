@@ -5,7 +5,7 @@ import android.media.*
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Process
-import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -17,10 +17,11 @@ class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> 
     @Volatile private var track: AudioTrack? = null
     @Volatile private var closed = false
     private val playbackState = PlaybackState()
-    private val epoch get() = playbackState.epoch
-    private val chunks = LinkedBlockingQueue<Pair<Long, ByteArray>>(160)
+    private val chunks=PlayoutBuffer()
+    private val available=Semaphore(0)
+    private val audioLock=Any()
     @Volatile private var writing=false
-    val outputPending get()=writing || chunks.isNotEmpty()
+    val outputPending get()=writing || chunks.pending
     private var writer: Thread? = null
     private val pcm = AudioFormat.ENCODING_PCM_16BIT
 
@@ -66,8 +67,13 @@ class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> 
     }
     fun enqueue(data: ByteArray) {
         if (closed) return
-        if (!chunks.offer(epoch to data)) { failed(); return }
+        if (!chunks.offer(data,android.os.SystemClock.elapsedRealtime())) { failed(); return }
+        if(available.availablePermits()==0) available.release()
         if (writer == null) writer = thread(name = "OrangePlayback") { play() }
+    }
+    fun endTurn() {
+        chunks.finish()
+        if(available.availablePermits()==0) available.release()
     }
     private fun play() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
@@ -81,32 +87,49 @@ class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> 
                 .setAudioFormat(AudioFormat.Builder().setEncoding(pcm).setSampleRate(24000).setChannelMask(channel).build())
                 .setBufferSizeInBytes(maxOf(min, 4800)).build()
             track = out
+            var lastWrite=0L
             while (!closed) {
-                val entry = chunks.poll(155, TimeUnit.MILLISECONDS)
-                if (entry == null) {
-                    if (playbackState.silence()) { writing=false; output.clear(); playback(false) }
+                val now=android.os.SystemClock.elapsedRealtime()
+                val item=chunks.poll(now)
+                if(item==null) {
+                    if(writing && now-lastWrite>=110L) synchronized(audioLock) {
+                        if(playbackState.silence()) { writing=false; output.clear(); playback(false) }
+                    }
+                    if(chunks.pending || writing) available.tryAcquire(10,TimeUnit.MILLISECONDS) else available.acquire()
                     continue
                 }
-                val (generation, data) = entry
-                if (!playbackState.current(generation)) continue
-                writing=true
-                if (playbackState.start(generation)) playback(true)
-                if (out.playState != AudioTrack.PLAYSTATE_PLAYING) out.play()
-                var pos = 0
-                while (pos < data.size && generation == epoch && !closed) {
-                    val length = minOf(960, data.size-pos)
-                    output.push(data,pos,length)
-                    val n = out.write(data,pos,length,AudioTrack.WRITE_BLOCKING)
-                    if (generation != epoch || closed) break
-                    check(n>0); pos += n
+                val data=item.pcm
+                var pos=0
+                while(!closed && pos<data.size && chunks.current(item.epoch)) {
+                    // Non-blocking writes are serialized with pause/flush: nothing stale can land after barge-in.
+                    val count=synchronized(audioLock) {
+                        if(closed || !chunks.current(item.epoch)) return@synchronized 0
+                        if(out.playState!=AudioTrack.PLAYSTATE_PLAYING) out.play()
+                        val n=out.write(data,pos,data.size-pos,AudioTrack.WRITE_NON_BLOCKING)
+                        check(n>=0)
+                        if(n>0) {
+                            output.push(data,pos,n)
+                            if(!item.silence) {
+                                writing=true;lastWrite=android.os.SystemClock.elapsedRealtime()
+                                if(playbackState.start(playbackState.epoch)) playback(true)
+                            } else if(writing && android.os.SystemClock.elapsedRealtime()-lastWrite>=110L && playbackState.silence()) {
+                                writing=false;output.clear();playback(false)
+                            }
+                        }
+                        n
+                    }
+                    if(count==0) Thread.sleep(3) else pos+=count
                 }
             }
         } catch (_: Exception) { if (!closed) failed() }
         finally { track?.release(); track = null }
     }
     fun interrupt() {
-        playbackState.interrupt(); chunks.clear(); writing=false; output.clear()
-        runCatching { track?.apply { pause(); flush() } }
+        synchronized(audioLock) {
+            playbackState.interrupt();chunks.clear();writing=false;output.clear()
+            runCatching { track?.apply { pause(); flush() } }
+        }
+        if(available.availablePermits()==0) available.release()
     }
     fun close() { closed = true; mute(); interrupt(); writer?.interrupt() }
 }

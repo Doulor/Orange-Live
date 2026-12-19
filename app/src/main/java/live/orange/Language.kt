@@ -32,6 +32,25 @@ internal val translations by lazy {
     }
 }
 private const val callCatalog="""
+Connection|连接方式|連線方式|接続先|연결|Conexión|Connexion|Verbindung|Conexão|Connessione|Подключение
+Direct|直连|直連|直接|직접 연결|Directa|Directe|Direkt|Direta|Diretta|Напрямую
+Custom|自定义|自訂|カスタム|사용자 지정|Personalizada|Personnalisée|Eigene|Personalizada|Personalizzata|Свой адрес
+Direct (recommended)|直连（推荐）|直連（建議）|直接接続（推奨）|직접 연결 (권장)|Directa (recomendada)|Directe (conseillée)|Direkt (empfohlen)|Direta (recomendada)|Diretta (consigliata)|Напрямую (рекомендуется)
+Cloudflare Worker (backup)|Cloudflare Worker（备用）|Cloudflare Worker（備用）|Cloudflare Worker（予備）|Cloudflare Worker (백업)|Cloudflare Worker (respaldo)|Cloudflare Worker (secours)|Cloudflare Worker (Ersatz)|Cloudflare Worker (reserva)|Cloudflare Worker (riserva)|Cloudflare Worker (резерв)
+Switch to direct?|切换到直连？|切換到直連？|直接接続に切り替えますか？|직접 연결로 변경할까요?|¿Cambiar a conexión directa?|Passer en connexion directe ?|Direkt verbinden?|Usar conexão direta?|Passare alla connessione diretta?|Подключиться напрямую?
+Check direct before switching|直连西安网关可以减少一次转发。连接测试通过后才会切换。当前地址：|直連西安閘道可減少一次轉送。測試通過後才會切換。目前位址：|接続テスト後に切り替えます。現在：|테스트에 성공한 후 변경합니다. 현재 주소:|Solo se cambiará tras comprobar la conexión. Actual:|Changement après vérification. Adresse actuelle :|Wechsel nur nach erfolgreichem Test. Aktuell:|A troca só ocorre após o teste. Atual:|Cambio solo dopo la verifica. Attuale:|Смена только после проверки. Сейчас:
+Keep current connection|保留当前连接|保留目前連線|現在の接続を維持|현재 연결 유지|Mantener conexión|Garder la connexion|Verbindung behalten|Manter conexão|Mantieni connessione|Оставить как есть
+Reconnecting…|正在重新连接…|重新連線中…|再接続中…|다시 연결 중…|Reconectando…|Reconnexion…|Verbinde erneut…|Reconectando…|Riconnessione…|Переподключение…
+Direct unavailable · choose the backup in Settings|直连暂不可用，请在设置的「连接方式」中选备用入口|直連暫不可用，請在設定中選備用連線|直接接続できません。設定で予備を選択してください|직접 연결 불가 · 설정에서 백업을 선택하세요|Sin conexión directa. Elige el respaldo en Ajustes|Connexion directe indisponible. Choisissez le secours dans Réglages|Direkt nicht verfügbar. Ersatz in Einstellungen wählen|Conexão direta indisponível. Selecione a reserva nos ajustes|Connessione diretta non disponibile. Scegli la riserva nelle impostazioni|В настройках выберите резервное подключение
+Use HTTPS with no path or /orange|请填写 HTTPS 地址，路径仅支持 /orange|請填寫 HTTPS 位址，路徑僅支援 /orange|HTTPS のパスは /orange のみ|HTTPS 주소 또는 /orange 경로만 지원|Usa HTTPS sin ruta o con /orange|HTTPS sans chemin ou avec /orange|HTTPS ohne Pfad oder mit /orange|Use HTTPS sem caminho ou /orange|HTTPS senza percorso o con /orange|HTTPS без пути или с /orange
+Voice model|语音模型|語音模型|音声モデル|음성 모델|Modelo de voz|Modèle vocal|Sprachmodell|Modelo de voz|Modello vocale|Голосовая модель
+Standard mode|标准模式|標準模式|標準|표준|Estándar|Standard|Standard|Padrão|Standard|Обычный режим
+Deep mode · slower first reply|深度模式 · 推理更充分，首次回应较慢|深度模式 · 首次回應較慢|深い思考・最初の応答が遅め|심층 모드 · 첫 응답이 느림|Profundo · respuesta inicial más lenta|Approfondi · première réponse plus lente|Tiefgehend · längere erste Antwortzeit|Profundo · primeira resposta mais lenta|Profonda · prima risposta più lenta|Глубокий режим · первый ответ медленнее
+Companion mode · expressive, proactive audio|陪伴模式 · 感知情绪，主动回应|陪伴模式 · 感知情緒，主動回應|対話モード・感情に応じて発話|동반 모드 · 감정에 맞춘 대화|Compañía · diálogo expresivo y proactivo|Compagnie · voix expressive et proactive|Begleitung · einfühlsam und proaktiv|Companhia · voz expressiva e proativa|Compagnia · voce espressiva e proattiva|Собеседник · эмоции и инициатива
+Model unavailable · try standard mode|该模型暂不可用，请切回标准模式|此模型暫時無法使用，請切回標準模式|標準モードに切り替えてください|표준 모드로 변경하세요|Modelo no disponible. Prueba el estándar|Modèle indisponible. Essayez le mode standard|Modell nicht verfügbar. Standard wählen|Modelo indisponível. Use o padrão|Modello non disponibile. Usa lo standard|Модель недоступна. Выберите обычный режим
+System touch feedback is off|系统触感已关闭。请在系统设置中打开「触摸振动」或「触感反馈」，长按小橙才会振动。|系統觸感已關閉。請開啟觸覺回饋。|システムの触覚フィードバックが無効です|시스템 터치 진동이 꺼져 있습니다|La vibración táctil del sistema está desactivada|Retour tactile du système désactivé|Systemvibration bei Berührung ist aus|Vibração ao toque desativada no sistema|Feedback aptico di sistema disattivato|Системная вибрация при касании отключена
+Hold Orange to feel a pulse|长按小橙体验连续触感，松手即停|長按小橙體驗連續觸感，放開即停|長押しで振動します|길게 누르면 진동합니다|Mantén pulsado para sentir la vibración|Maintenez le doigt pour sentir les vibrations|Für Vibration gedrückt halten|Mantenha pressionado para vibrar|Tieni premuto per sentire la vibrazione|Удерживайте для вибрации
+System sound settings|系统声音与振动设置|系統聲音與震動設定|システムの音設定|시스템 소리 설정|Sonido del sistema|Réglages sonores du système|Systemtöne|Sons do sistema|Suoni di sistema|Звуки системы
 Chat history|历史会话|歷史對話|会話履歴|대화 기록|Historial de chats|Historique|Chatverlauf|Histórico de conversas|Cronologia chat|История чатов
 Draft|草稿|草稿|下書き|초안|Borrador|Brouillon|Entwurf|Rascunho|Bozza|Черновик
 Automatic access unavailable|服务暂未开放自动接入，请稍后再试|服務尚未開放自動連線，請稍後再試|自動接続は利用できません|자동 연결을 사용할 수 없습니다|Acceso automático no disponible|Accès automatique indisponible|Automatischer Zugang nicht verfügbar|Acesso automático indisponível|Accesso automatico non disponibile|Автоматический доступ недоступен
@@ -48,10 +67,11 @@ Speak now · connecting|可以说话 · 正在连接|可以說話 · 正在連�
 Disconnected|连接已断开|連線已中斷|切断されました|연결 끊김|Desconectado|Déconnecté|Getrennt|Desconectado|Disconnesso|Соединение прервано
 Reconnect|重新连接|重新連線|再接続|다시 연결|Reconectar|Reconnecter|Neu verbinden|Reconectar|Riconnetti|Подключиться снова
 Live voice privacy|普通语音和全屏通话都实时传输声音。可以直接插话，字幕不会作为消息发送。|一般語音與全螢幕通話都即時傳送聲音。可隨時插話，字幕不作為訊息傳送。|どちらの画面でも音声をリアルタイム送信。割り込み可能で、字幕は送信しません。|두 화면 모두 실시간 음성을 전송합니다. 끼어들 수 있으며 자막은 보내지 않습니다.|Ambas vistas transmiten audio en vivo. Puedes interrumpir. No se envían subtítulos.|Les deux vues transmettent le son en direct. Vous pouvez interrompre. Les sous-titres ne sont pas envoyés.|Beide Ansichten übertragen Live-Audio. Du kannst unterbrechen. Untertitel werden nicht gesendet.|Ambas as telas transmitem áudio ao vivo. Pode interromper. As legendas não são enviadas.|Entrambe le viste inviano audio in diretta. Puoi interrompere. I sottotitoli non vengono inviati.|Оба режима передают живой звук. Можно перебивать. Субтитры не отправляются.
+Reference samples|同名参考样音，实际 Live 音色可能有所不同。|同名參考試聽，實際 Live 音色可能有所不同。|同名の参考音声です。Live の声とは異なる場合があります。|같은 이름의 샘플이며 실제 Live 음성과 다를 수 있습니다.|Muestras de referencia. La voz de Live puede variar.|Extraits de référence. La voix Live peut varier.|Hörproben gleichnamiger Stimmen. Live kann anders klingen.|Amostras de referência. A voz ao vivo pode variar.|Esempi di riferimento. La voce Live può variare.|Примеры одноимённых голосов. Звук в Live может отличаться.
 Preview voice|试听|試聽|試聴|미리 듣기|Escuchar|Écouter|Anhören|Ouvir|Ascolta|Прослушать
 Voice samples|点音色选用并试听，右侧播放键可单独试听。|點音色選用並試聽，右側可單獨試聽。|音声を選んで試聴。右の再生は試聴のみ。|선택하여 듣거나 오른쪽 버튼으로 미리 들어 보세요.|Toca una voz para elegirla o ▶ solo para escuchar.|Touchez une voix pour la choisir ou ▶ pour écouter seulement.|Stimme antippen zum Auswählen oder ▶ nur zum Anhören.|Toque na voz para selecionar ou ▶ só para ouvir.|Tocca una voce per sceglierla o ▶ per ascoltarla.|Нажмите на голос для выбора или ▶ только для прослушивания.
 Companion color|小橙配色|小橙配色|相棒の色|친구 색상|Color del compañero|Couleur du compagnon|Begleiterfarbe|Cor do companheiro|Colore del compagno|Цвет питомца
-Apricot|杏橙|杏橙|アプリコット|살구|Albaricoque|Abricot|Aprikose|Damasco|Albicocca|Абрикос
+Tangerine|鲜橙|鮮橙|オレンジ|오렌지|Naranja|Orange|Orange|Laranja|Arancio|Апельсин
 Rose|桃粉|桃粉|ローズ|장미|Rosa|Rose|Rosé|Rosa|Rosa|Роза
 Mint|薄荷|薄荷|ミント|민트|Menta|Menthe|Minze|Menta|Menta|Мята
 Sky|天蓝|天藍|空色|하늘색|Cielo|Ciel|Himmelblau|Céu|Cielo|Небо

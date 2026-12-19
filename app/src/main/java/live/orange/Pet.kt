@@ -13,6 +13,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.*
 import androidx.compose.ui.graphics.drawscope.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -35,7 +36,7 @@ import kotlin.math.*
 
 internal data class PetTint(val name:String,val body:Color,val ink:Color,val pearl:Color)
 internal val petTints=listOf(
-    PetTint("Apricot",Color(0xFFFFAC67),Color(0xFF60311B),Color(0xFFFFE7AB)),
+    PetTint("Tangerine",Color(0xFFFF7105),Color(0xFF421B05),Color(0xFFFFA827)),
     PetTint("Rose",Color(0xFFFF9DB4),Color(0xFF5A2138),Color(0xFFFFDFCC)),
     PetTint("Mint",Color(0xFF72D8BC),Color(0xFF12453F),Color(0xFFDDFFC7)),
     PetTint("Sky",Color(0xFF83C6FF),Color(0xFF173963),Color(0xFFC7FCFF)),
@@ -135,8 +136,10 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, diamete
     val face=remember { Face() }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val feedback=LocalFeedback.current
-    DisposableEffect(lifecycle) {
+    var resumed by remember(lifecycle) {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
+    DisposableEffect(lifecycle,feedback) {
         val observer=LifecycleEventObserver { _,event ->
+            resumed=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             face.foreground=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             if(!face.foreground || event==Lifecycle.Event.ON_PAUSE) feedback.pet.stop()
         }
@@ -154,29 +157,37 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, diamete
     val bounce=remember { Animatable(1f) }
     val reduced=s.enabled("reduced")
     val scope=rememberCoroutineScope()
+    val haptics=s.enabled("haptic")
     val move by rememberUpdatedState(travel)
     val renderSize=if(diameter==null) Modifier.fillMaxSize() else Modifier.requiredSize(diameter*2)
-    Box(modifier.graphicsLayer { scaleX=bounce.value; scaleY=bounce.value }
+    Box(modifier.then(if(big) Modifier else Modifier.graphicsLayer { scaleX=bounce.value; scaleY=bounce.value })
         .semantics { contentDescription=s.t("Tap to spin"); onClick { spin(); true } }
-        .pointerInput(big,reduced,paused,diameter) {
-            if(paused) return@pointerInput
+        .pointerInput(big,reduced,paused,diameter,resumed,haptics) {
+            if(paused || !resumed) return@pointerInput
             awaitEachGesture {
                 val down=awaitFirstDown()
                 down.consume()
                 val w=size.width.coerceAtLeast(1).toFloat(); val h=size.height.coerceAtLeast(1).toFloat()
                 face.x=(down.position.x/w-.5f)*2; face.y=down.position.y/h-.6f
-                if(!reduced) scope.launch { bounce.animateTo(.94f,tween(75)) }
+                if(!big && !reduced) scope.launch { bounce.animateTo(.94f,tween(75)) }
                 var tap=false
                 var dragged=false
+                var held=false
+                // No move events are delivered for a stationary finger. Drag and hold share one motor.
+                val hold=scope.launch {
+                    delay(180)
+                    held=true
+                    if(haptics && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) feedback.pet.start()
+                }
                 try {
                     while(true) {
                         val p=awaitPointerEvent().changes.firstOrNull { it.id==down.id } ?: break
                         if(p.isConsumed) break
-                        if(!p.pressed) { tap=!dragged; p.consume(); break }
+                        if(!p.pressed) { tap=!dragged && !held; p.consume(); break }
                         val delta=p.position-down.position
                         if(!dragged && delta.getDistance()>viewConfiguration.touchSlop) {
-                            dragged=true
-                            if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) feedback.pet.start()
+                            dragged=true;hold.cancel()
+                            if(haptics && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) feedback.pet.start()
                         }
                         if(dragged && reduced) p.consume()
                         if(!reduced && dragged) {
@@ -189,10 +200,11 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, diamete
                         }
                     }
                 } finally {
-                    if(dragged) feedback.pet.stop()
+                    hold.cancel()
+                    if(held || dragged) feedback.pet.stop()
                     if(face.dragging) { face.release=System.nanoTime(); face.dragging=false; move?.invoke(null) }
                     if(tap) spin()
-                    if(!reduced) scope.launch { bounce.animateTo(1f,spring(.43f,480f)) }
+                    if(!big && !reduced) scope.launch { bounce.animateTo(1f,spring(.43f,480f)) }
                 }
             }
         }) {
@@ -204,7 +216,7 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, diamete
         },modifier=renderSize) else {
             val pose=remember { OrbPose() }
             val time=if(!paused) clock(s,24000) else remember { mutableFloatStateOf(0f) }
-            val colors=remember(tint) { listOf(tint.pearl,lerp(tint.pearl,tint.body,.54f),tint.body,lerp(tint.body,Color.White,.44f)) }
+            val colors=remember(tint) { listOf(tint.pearl,lerp(tint.pearl,tint.body,.54f),tint.body,lerp(tint.body,tint.pearl,.30f)) }
             Canvas(renderSize.clipToBounds()) {
                 face.pose(pose,System.nanoTime(),time.value*24f,s.level(),reduced)
                 val r=if(big) min(size.width*.79f,size.height*.51f) else orbRadius(size.minDimension,pose.rx)
