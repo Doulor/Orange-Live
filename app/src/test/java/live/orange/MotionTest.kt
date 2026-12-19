@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MotionTest {
+    @Test fun travelIsIndependentOfTextureAndHaloHasRoomOnEveryFrame() {
+        val p=OrbPose()
+        for(i in 0..960) {
+            val time=i/120f
+            p.update(time,time%2f,1f,-1f,i%2==0,false,true,false,1f,false)
+            assertTrue(orbRadius(1000f,maxOf(p.rx,p.ry))*1.64f < 500f)
+            for(dx in listOf(-4000f,0f,4000f)) {
+                val x=stageAxis(1080f,360f,540f+dx)
+                assertTrue(x in 180f..900f)
+            }
+        }
+        assertTrue(stageAxis(1800f,320f,5000f)-stageAxis(1800f,320f,-5000f)>1100f)
+    }
     @Test fun everyCompactPoseFitsTheSquareEvenAtDragExtremes() {
         val pose=OrbPose()
         val moods=mutableSetOf<Expression>()

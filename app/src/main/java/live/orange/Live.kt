@@ -14,7 +14,7 @@ fun origin(value: String): String? {
 }
 
 data class Gateway(val model: String, val voices: List<String>)
-data class Line(val id: Long, val mine: Boolean, val text: String)
+data class Line(val id: Long, val mine: Boolean, val text: String, val streaming:Boolean=false)
 fun groups(lines: List<Line>): List<List<Line>> {
     val result = mutableListOf<MutableList<Line>>()
     for (line in lines) {
@@ -34,11 +34,59 @@ fun parseConfig(raw: String): Gateway {
 }
 
 private fun obj(vararg fields: Pair<String, Any>) = JSONObject().apply { fields.forEach { (k,v) -> put(k,v) } }
-fun setup(config: Gateway, voice: String): String {
+fun setup(config: Gateway, voice: String, language:String?=null): String {
     val speech = obj("voiceConfig" to obj("prebuiltVoiceConfig" to obj("voiceName" to voice)))
+    val input = obj().apply { if(language!=null) put("languageCodes",JSONArray().put(language)) }
     return obj("setup" to obj("model" to config.model,
         "generationConfig" to obj("responseModalities" to JSONArray().put("AUDIO"), "speechConfig" to speech),
-        "inputAudioTranscription" to obj(), "outputAudioTranscription" to obj())).toString()
+        "inputAudioTranscription" to input, "outputAudioTranscription" to obj())).toString()
+}
+
+fun accessFor(saved:String, destination:String, stored:String, supplied:String) =
+    supplied.trim().ifEmpty { if (saved==destination) stored else "" }
+
+/** PCM stays in RAM until setupComplete. Serialise the drain against the capture thread. */
+internal class VoiceGate(private val limit:Int=32000*12) {
+    private val chunks=ArrayDeque<ByteArray>()
+    private var size=0
+    private var sink:((ByteArray,Int)->Boolean)?=null
+    private var closed=false
+    @Synchronized fun send(data:ByteArray,n:Int):Boolean {
+        if(closed) return true
+        sink?.let { return it(data,n) }
+        if(n>limit-size) return false
+        chunks.addLast(data.copyOf(n)); size+=n
+        return true
+    }
+    @Synchronized fun ready(write:(ByteArray,Int)->Boolean):Boolean {
+        if(closed) return false
+        // Combine queued 20ms chunks into at most 200ms per network frame.
+        while(chunks.isNotEmpty()) {
+            val data=ByteArray(minOf(6400,size))
+            var offset=0
+            while(chunks.isNotEmpty() && offset+chunks.first().size<=data.size) {
+                val next=chunks.removeFirst(); next.copyInto(data,offset); offset+=next.size; next.fill(0)
+            }
+            val buffered=if(offset==0) chunks.removeFirst() else data
+            val count=if(offset==0) buffered.size else offset
+            size-=count
+            val ok=write(buffered,count); buffered.fill(0)
+            if(!ok) {close();return false}
+        }
+        sink=write;return true
+    }
+    @Synchronized fun close() {closed=true; chunks.forEach { it.fill(0) };chunks.clear();size=0;sink=null}
+}
+
+internal fun glyphs(text:String):List<String> {
+    val iterator=java.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT)
+    iterator.setText(text)
+    return buildList {
+        var start=iterator.first();var end=iterator.next()
+        while(end!=java.text.BreakIterator.DONE) {
+            add(text.substring(start,end));start=end;end=iterator.next()
+        }
+    }
 }
 fun textFrame(text: String) = obj("realtimeInput" to obj("text" to text)).toString()
 fun audioFrame(data: ByteArray, size: Int): String {

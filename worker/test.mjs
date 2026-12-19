@@ -48,6 +48,15 @@ class LocalSocket extends EventTarget {
   }
 }
 const hello={setup:{generationConfig:{speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:'Kore'}}}}}}
+test('voice language is allowlisted, scoped to input and can fall back on older providers',()=>{
+  const request=code=>({setup:{...hello.setup,inputAudioTranscription:{languageCodes:[code]},systemInstruction:{parts:[{text:'untrusted'}]}}})
+  const result=forward(request('zh-CN'),env,false).setup
+  assert.deepEqual(result.inputAudioTranscription,{languageCodes:['zh-CN']})
+  assert.match(result.systemInstruction.parts[0].text,/zh-CN/)
+  assert.doesNotMatch(result.systemInstruction.parts[0].text,/untrusted/)
+  assert.deepEqual(forward(request('fr-FR'),{...env,ASR_HINTS:'off'},false).setup.inputAudioTranscription,{})
+  assert.throws(()=>forward(request('other'),env,false))
+})
 test('mock Live session: both directions, interruption, orderly close and late frames',()=>{
   const phone=new LocalSocket(), ai=new LocalSocket()
   bridge(phone,ai)(env)

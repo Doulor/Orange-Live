@@ -23,6 +23,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.viewinterop.AndroidView
 import java.nio.ByteBuffer
@@ -50,8 +54,55 @@ private class Face {
     @Volatile var y = 0f
 }
 
+// The texture is twice as wide as the touch target. The complete radial fade must
+// fit inside it even during the widest squash; travel never changes its local origin.
+internal fun orbRadius(texture:Float, normalized:Float)=texture*normalized*.72f
+internal fun stageAxis(extent:Float, diameter:Float, center:Float):Float {
+    val inset=min(extent*.5f,diameter*.55f)
+    return center.coerceIn(inset,extent-inset)
+}
+
+@Composable fun RoamingPet(s:Session,empty:Boolean,paused:Boolean,modifier:Modifier) {
+    BoxWithConstraints(modifier) {
+        val diameter=if(empty) minOf(166.dp,maxWidth*.425f,maxHeight*.285f) else 51.dp
+        val density=LocalDensity.current
+        val d=with(density){diameter.toPx()}
+        val w=constraints.maxWidth.toFloat();val h=constraints.maxHeight.toFloat()
+        val tempo=if(!paused) clock(s,24000) else remember {mutableFloatStateOf(0f)}
+        val reduced=s.enabled("reduced")
+        val flight=remember(empty) {OrbPose()}
+        val scope=rememberCoroutineScope()
+        var held by remember(empty,w,h) {mutableStateOf<Offset?>(null)}
+        val springBack=remember(empty,w,h){Animatable(Offset.Zero,Offset.VectorConverter)}
+        var tapped by remember {mutableFloatStateOf(-10f)}
+        fun home():Offset {
+            val t=tempo.value*24f
+            flight.update(t,(t-tapped+24f)%24f,0f,0f,false,s.listening,s.speaking,s.waiting,s.level(),reduced)
+            val x=w*.5f+(flight.x-.5f)*w*(if(empty) 1.52f else 2.3f)
+            val y=if(empty) h*.413f+(flight.y-.542f)*min(h*.80f,d*3.2f) else d*.77f+(flight.y-.542f)*d*1.15f
+            return Offset(x,y)
+        }
+        fun bound(point:Offset)=Offset(stageAxis(w,d,point.x),stageAxis(h,d,point.y))
+        fun position()=bound(held ?: (home()+springBack.value))
+        fun move(delta:Offset?) {
+            if(delta!=null) held=bound(position()+delta)
+            else {
+                val start=held ?: return
+                scope.launch {
+                    springBack.snapTo(start-home());held=null
+                    springBack.animateTo(Offset.Zero,spring(.53f,108f,Offset(.5f,.5f)))
+                }
+            }
+        }
+        Pet(s,false,Modifier.offset {
+            val pos=position();IntOffset((pos.x-d/2).roundToInt(),(pos.y-d/2).roundToInt())
+        }.size(diameter),paused,diameter,::move){tapped=tempo.value*24f}
+    }
+}
+
 @Composable
-fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, onSpin:()->Unit = {}) {
+fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, diameter:androidx.compose.ui.unit.Dp?=null,
+        travel:((Offset?)->Unit)?=null,onSpin:()->Unit = {}) {
     val face=remember { Face() }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
@@ -69,9 +120,11 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, onSpin:
     val bounce=remember { Animatable(1f) }
     val reduced=s.enabled("reduced")
     val scope=rememberCoroutineScope()
+    val move by rememberUpdatedState(travel)
+    val renderSize=if(diameter==null) Modifier.fillMaxSize() else Modifier.requiredSize(diameter*2)
     Box(modifier.graphicsLayer { scaleX=bounce.value; scaleY=bounce.value }
-        .semantics { contentDescription="小橙，轻点旋转"; onClick { spin(); true } }
-        .pointerInput(big,reduced,paused) {
+        .semantics { contentDescription=s.t("Tap to spin"); onClick { spin(); true } }
+        .pointerInput(big,reduced,paused,diameter) {
             if(paused) return@pointerInput
             awaitEachGesture {
                 val down=awaitFirstDown()
@@ -87,6 +140,7 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, onSpin:
                         if(!p.pressed) { tap=!face.dragging; p.consume(); break }
                         val delta=p.position-down.position
                         if(!big && !reduced && (face.dragging || delta.getDistance()>viewConfiguration.touchSlop)) {
+                            move?.invoke(if(face.dragging) p.positionChange() else delta)
                             face.pullX=(delta.x/(.23f*w)).coerceIn(-1f,1f)
                             face.pullY=(delta.y/(.23f*h)).coerceIn(-1f,1f)
                             face.dragging=true
@@ -95,7 +149,7 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, onSpin:
                         }
                     }
                 } finally {
-                    if(face.dragging) { face.release=System.nanoTime(); face.dragging=false }
+                    if(face.dragging) { face.release=System.nanoTime(); face.dragging=false; move?.invoke(null) }
                     if(tap) spin()
                     if(!reduced) scope.launch { bounce.animateTo(1f,spring(.43f,480f)) }
                 }
@@ -106,16 +160,17 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, onSpin:
                 isOpaque=false
                 surfaceTextureListener=PetSurface(this,face,big,s::level) { fallback=true }
             }
-        },modifier=Modifier.fillMaxSize()) else {
+        },modifier=renderSize) else {
             val pose=remember { OrbPose() }
             val time=if(!paused) clock(s,24000) else remember { mutableFloatStateOf(0f) }
             val colors=remember { listOf(Color(0xFFFFF1BB),Color(0xFFFFAC47),Color(0xFFFF691F),Color(0xFFFFC383)) }
-            Canvas(Modifier.fillMaxSize().clipToBounds()) {
+            Canvas(renderSize.clipToBounds()) {
                 face.pose(pose,System.nanoTime(),time.value*24f,s.level(),reduced)
-                val r=if(big) min(size.width*.79f,size.height*.51f) else size.minDimension*pose.rx
+                val r=if(big) min(size.width*.79f,size.height*.51f) else orbRadius(size.minDimension,pose.rx)
                 if(r<1f) return@Canvas
-                val c=if(big) Offset(size.width/2,min(size.height*.48f+r,size.height*.86f)) else Offset(size.width*pose.x,size.height*pose.y)
+                val c=if(big) Offset(size.width/2,min(size.height*.48f+r,size.height*.86f)) else center
                 scale(1f,if(big) 1f else pose.ry/pose.rx,c) {
+                    if(!big) drawCircle(Brush.radialGradient(listOf(Color(0x6AFF742E),Color.Transparent),c,1.6f*r),1.6f*r,c)
                     drawCircle(Brush.radialGradient(colors,c-Offset(.16f*r,.18f*r),1.17f*r),r,c)
                     drawArc(Color.White.copy(.53f),211f,82f,false,c-Offset(.88f*r,.88f*r),Size(1.76f*r,1.76f*r),style=Stroke(.055f*r,cap=StrokeCap.Round))
                     rotate(pose.roll*57.296f,c) {
@@ -228,10 +283,10 @@ private class OrbGL(val face:Face,val big:Boolean,val level:()->Float):Choreogra
         val elapsed=((now-face.spin)*1e-9f).coerceAtLeast(0f)
         val spin=(1f-elapsed/.94f).coerceIn(0f,1f)
         face.pose(pose,now,t,level(),false)
-        val r=if(big) min(w*.79f,h*.51f)*(1f+.016f*sin(t*1.64f)) else min(w,h)*pose.rx
+        val r=if(big) min(w*.79f,h*.51f)*(1f+.016f*sin(t*1.64f)) else orbRadius(min(w,h).toFloat(),pose.rx)
         glUniform2f(u("res"),w.toFloat(),h.toFloat()); f("radius",r); f("time",t)
         f("stretch",if(big) 1f else pose.ry/pose.rx)
-        glUniform2f(u("center"),if(big) w*.5f else w*pose.x,if(big) min(h*.48f+r,h*.86f) else h*pose.y)
+        glUniform2f(u("center"),w*.5f,if(big) min(h*.48f+r,h*.86f) else h*.5f)
         tilt+=((if(big) 0f else pose.roll)-tilt)*.13f
         val a=if(big) -6.283185f*spin*spin + .045f*sin(t*.89f) else pose.turn
         val b=tilt+.023f*sin(t*1.3f)

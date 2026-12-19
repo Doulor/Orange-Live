@@ -14,9 +14,14 @@ export function forward(msg, env, configured) {
   if (!configured) {
     const voiceName = msg.setup?.generationConfig?.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName
     if (!voices(env).includes(voiceName)) throw Error('voice')
+    const hints=msg.setup?.inputAudioTranscription?.languageCodes
+    const locales=['zh-CN','zh-TW','en-US','ja-JP','ko-KR','es-ES','fr-FR','de-DE','pt-BR','it-IT','ru-RU']
+    if(hints!==undefined && (!Array.isArray(hints)||hints.length!==1||!locales.includes(hints[0]))) throw Error('language')
+    const locale=hints?.[0]
     return {setup:{model:env.MODEL.startsWith('models/')?env.MODEL:'models/'+env.MODEL, generationConfig:{responseModalities:['AUDIO'],
       speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName}}}},
-      inputAudioTranscription:{}, outputAudioTranscription:{}}}
+      ...(locale ? {systemInstruction:{parts:[{text:`The user's preferred spoken and written language is ${locale}. Respond in this language unless the user asks otherwise. Keep proper nouns and intentional code-switching intact.`}]}} : {}),
+      inputAudioTranscription:locale && env.ASR_HINTS!=='off' ? {languageCodes:[locale]} : {}, outputAudioTranscription:{}}}
   }
   const input=msg.realtimeInput
   if (!input || Object.keys(input).length !== 1) throw Error('input')

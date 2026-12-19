@@ -24,7 +24,7 @@ class LayoutApplication : android.app.Application() {
 /** Software snapshots exercise layout and Canvas fallback, not Android's GPU compositing. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk=[34],qualifiers="w360dp-h800dp-xhdpi",application=LayoutApplication::class)
+@Config(sdk=[34],qualifiers="zh-rCN-w360dp-h800dp-xhdpi",application=LayoutApplication::class)
 class LayoutTest {
     @get:Rule val ui=createAndroidComposeRule<MainActivity>()
 
@@ -47,7 +47,25 @@ class LayoutTest {
             session.set("lite",true)
             session.enter()
         }
+        snapshot("globe")
+        ui.onNodeWithText("English").performClick()
+        snapshot("english")
+        ui.onNodeWithText("简体中文").performClick()
+        ui.mainClock.advanceTimeBy(850)
+        ui.onNodeWithContentDescription("继续").performClick()
         snapshot("chat")
+        val pet=ui.onNodeWithContentDescription("轻点小橙转个圈")
+        val initial=pet.fetchSemanticsNode().boundsInRoot.center
+        pet.performTouchInput { down(center);moveBy(androidx.compose.ui.geometry.Offset(0f,360f),200L) }
+        ui.mainClock.advanceTimeBy(160)
+        val dragged=pet.fetchSemanticsNode().boundsInRoot.center
+        assertTrue("Drag should travel outside the original frame: $initial -> $dragged",dragged.y-initial.y>280f)
+        pet.performTouchInput {up()}
+        ui.mainClock.advanceTimeBy(1300)
+        assertTrue(pet.fetchSemanticsNode().boundsInRoot.center.y<dragged.y-120f)
+        ui.onNodeWithContentDescription("对话工具").performClick()
+        snapshot("tools")
+        ui.onNodeWithContentDescription("对话工具").performClick();ui.mainClock.advanceTimeBy(700)
         ui.onNodeWithContentDescription("开始语音").assertIsDisplayed()
         ui.onNodeWithContentDescription("打开侧栏").performClick()
         snapshot("drawer")
@@ -55,9 +73,14 @@ class LayoutTest {
         snapshot("settings")
         ui.onNodeWithContentDescription("外观与动效").performClick()
         snapshot("appearance")
+        ui.onNodeWithContentDescription("夜间").performClick();ui.mainClock.advanceTimeBy(380)
+        ui.onNodeWithContentDescription("透镜").performClick();ui.mainClock.advanceTimeBy(380)
+        snapshot("lens")
         ui.onNodeWithContentDescription("左右拖动透镜").assertIsDisplayed().performTouchInput { swipeRight() }
         ui.mainClock.advanceTimeBy(300)
-        ui.onNodeWithContentDescription("关闭设置").performClick()
+        ui.onNodeWithContentDescription("纯净").performClick();ui.mainClock.advanceTimeBy(380)
+        ui.onNodeWithContentDescription("关闭").performClick()
+        snapshot("dark")
         ui.mainClock.advanceTimeBy(900)
         ui.onNodeWithContentDescription("开始语音").assertIsDisplayed()
     }

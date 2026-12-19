@@ -29,19 +29,27 @@ class MainActivity : ComponentActivity() {
             val view=LocalView.current
             val feedback=remember(view){Feedback(view,s)}
             DisposableEffect(feedback){ onDispose { feedback.release() } }
-            CompositionLocalProvider(LocalFeedback provides feedback) {
-                MaterialTheme(colorScheme=darkColorScheme(primary=Orange,background=Ink,surface=Ink,onSurface=Paper)) {
+            val dark=when(s.theme){1->false;2->true;else->androidx.compose.foundation.isSystemInDarkTheme()}
+            SideEffect {
+                androidx.core.view.WindowCompat.getInsetsController(window,view).apply {
+                    isAppearanceLightStatusBars=!dark
+                    isAppearanceLightNavigationBars=!dark
+                }
+            }
+            CompositionLocalProvider(LocalFeedback provides feedback,LocalDark provides dark,LocalLanguage provides s.language) {
+                val scheme=if(dark) darkColorScheme() else lightColorScheme()
+                MaterialTheme(colorScheme=scheme.copy(primary=Orange,background=Ink,surface=Ink,onSurface=Paper)) {
                     Box(Modifier.fillMaxSize().background(Ink)) {
-                        AnimatedContent(targetState=s.first,transitionSpec={
+                        val page=when {s.first->0;s.needsLanguage->1;else->2}
+                        AnimatedContent(targetState=page,transitionSpec={
                             (fadeIn(tween(420)) + scaleIn(initialScale=.94f)) togetherWith
                                 (fadeOut(tween(350)) + scaleOut(targetScale=.48f,animationSpec=tween(430)))
-                        },label="reveal") { first -> if(first) Welcome(s) else Chat(s) }
+                        },label="reveal") { step -> when(step) { 0->Welcome(s);1->LanguagePicker(s,initial=true){};else->Chat(s) } }
                     }
                 }
             }
         }
     }
-    override fun onStart() { super.onStart(); s.refresh() }
     override fun onStop() { s.stop(); super.onStop() }
 }
 
@@ -54,16 +62,16 @@ class MainActivity : ComponentActivity() {
             IconLine(G.Bars,Orange,21); Spacer(Modifier.width(8.dp))
             Text("Orange Live",fontWeight=FontWeight.SemiBold,fontSize=17.sp,color=Paper)
             Spacer(Modifier.weight(1f))
-            Round(if(s.enabled("sound")) G.Sound else G.Close,"切换音效",tint=if(s.enabled("sound")) Paper else Soft,size=40) { s.set("sound",!s.enabled("sound")) }
+            Round(if(s.enabled("sound")) G.Sound else G.Close,s.t("Sound effects"),tint=if(s.enabled("sound")) Paper else Soft,size=40) { s.set("sound",!s.enabled("sound")) }
         }
         Column(Modifier.align(Alignment.TopCenter).fillMaxHeight(.53f),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
-            Text("你好，我是小橙",fontSize=30.sp,letterSpacing=(-.6).sp,color=Paper,fontWeight=FontWeight.Medium)
-            Spacer(Modifier.height(12.dp)); Text("轻点我，转个圈就出发",fontSize=15.sp,color=Soft)
+            Text(s.t("Hello, I’m Orange"),fontSize=27.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center,letterSpacing=(-.6).sp,color=Paper,fontWeight=FontWeight.Medium)
+            Spacer(Modifier.height(12.dp)); Text(s.t("Tap to spin"),fontSize=15.sp,color=Soft)
         }
         Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=32.dp)
-            .background(Ink.copy(alpha=.91f),CircleShape).press("进入对话") { s.enter() }.padding(horizontal=23.dp,vertical=15.dp),
+            .background(Ink.copy(alpha=.91f),CircleShape).press(s.t("Get started")) { s.enter() }.padding(horizontal=23.dp,vertical=15.dp),
             verticalAlignment=Alignment.CenterVertically) {
-            Text("开始对话",color=Paper,fontWeight=FontWeight.Medium,fontSize=16.sp); Spacer(Modifier.width(10.dp)); IconLine(G.Arrow,Orange,18)
+            Text(s.t("Get started"),color=Paper,fontWeight=FontWeight.Medium,fontSize=16.sp); Spacer(Modifier.width(10.dp)); IconLine(G.Arrow,Orange,18)
         }
     }
 }
