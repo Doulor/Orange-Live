@@ -131,6 +131,10 @@ if __name__ == '__main__':
     try:
         asyncio.run(smoke(SITES[args.site], args.mode, args.text, args.history))
     except Exception as exc:
+        received = getattr(exc, 'rcvd', None)
+        labels = {'setup:' + name for name in ('model', 'affective', 'proactivity', 'access', 'capacity',
+                                               'parameters', 'policy', 'transport', 'unavailable')}
+        reason = getattr(received, 'reason', '')
         print('FAILED:', type(exc).__name__, 'status:', getattr(getattr(exc, 'response', None), 'status_code', None),
-              'close:', getattr(getattr(exc, 'rcvd', None), 'code', None))
+              'close:', getattr(received, 'code', None), 'category:', reason if reason in labels else 'unknown')
         raise SystemExit(1)
