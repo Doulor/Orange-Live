@@ -152,3 +152,24 @@ test('reject pre-setup audio and stop forwarding on either socket',()=>{
   assert.deepEqual(phone.codes,[1008]); assert.deepEqual(ai.codes,[1008])
   assert.deepEqual(ai.sent,[]); assert.deepEqual(phone.sent,[])
 })
+test('resume allows just one negotiated silent text history before the new live stream',()=>{
+  const pair=[{role:'user',parts:[{text:'你好'}]},{role:'model',parts:[{text:'早'}]}]
+  const seed={clientContent:{turns:pair,turnComplete:false}}
+  const connect=(history=true,ready=true)=>{
+    const phone=new LocalSocket(),ai=new LocalSocket()
+    bridge(phone,ai)({...env,history});phone.receive(hello)
+    if(ready) ai.receive({setupComplete:{}})
+    return {phone,ai}
+  }
+  const {phone,ai}=connect();phone.receive(seed)
+  assert.deepEqual(ai.sent.slice(1),[seed]);phone.receive(seed);assert.deepEqual(phone.codes,[1008])
+  for(const [option,ready,prior,body] of [[false,true,false,seed],[true,false,false,seed],[true,true,true,seed],
+    ...[{turns:pair,turnComplete:true},{turns:[pair[0]]},{turns:pair.slice().reverse()},
+        {turns:[{role:'user',parts:[{text:'🍊'.repeat(2400)}]},pair[1]]},
+        {turns:Array(9).fill(pair).flat()},{turns:[{role:'user',parts:[{text:'x',inlineData:{}}]},pair[1]]}
+    ].map(v=>[true,true,false,{clientContent:{turnComplete:false,...v}}])]){
+    const {phone}=connect(option,ready)
+    if(prior) phone.receive({realtimeInput:{text:'hi'}})
+    phone.receive(body);assert.deepEqual(phone.codes,[1008])
+  }
+})

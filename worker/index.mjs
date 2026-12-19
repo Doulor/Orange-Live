@@ -10,6 +10,22 @@ export function provider(env) {
   return url
 }
 
+// Only the first input of a negotiated reconnect may seed completed text pairs.
+function historyFrame(frame,deep) {
+  const input=frame.clientContent, turns=input?.turns
+  if(Object.keys(frame).length!==1 || input?.turnComplete!==false || Object.keys(input).length!==2 ||
+     !Array.isArray(turns) || !turns.length || turns.length>16 || turns.length%2) throw Error('history')
+  let remaining=4800
+  const clean=turns.map(({role,parts,...extra},i)=>{
+    const text=parts?.[0]?.text
+    if(Object.keys(extra).length || role!==(i%2?'model':'user') || !Array.isArray(parts) || parts.length!==1 ||
+       typeof text!=='string' || !text.trim() || Object.keys(parts[0]).length!==1 || (remaining-=text.length)<0) throw Error('turn')
+    return {role,parts:[{text}]}
+  })
+  // Only HistoryConfig's initial-history phase needs a closing marker. It does not generate a reply.
+  return {clientContent:{turns:clean,turnComplete:deep}}
+}
+
 export function forward(msg, env, configured) {
   if (Object.keys(msg).length !== 1) throw Error('one operation per frame')
   if (!configured) {
@@ -28,6 +44,7 @@ export function forward(msg, env, configured) {
       ...(profile==='companion'?{enableAffectiveDialog:true}:{}),
       speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName}}}},
       ...(profile==='companion'?{proactivity:{proactiveAudio:true}}:{}),
+      ...(profile==='deep' && env.history?{historyConfig:{initialHistoryInClientContent:true}}:{}),
       ...(locale ? {systemInstruction:{parts:[{text:`The user's preferred spoken and written language is ${locale}. Respond in this language unless the user asks otherwise. Keep proper nouns and intentional code-switching intact.`}]}} : {}),
       inputAudioTranscription:locale && profile!=='companion' && env.ASR_HINTS!=='off' ? {languageCodes:[locale]} : {}, outputAudioTranscription:{}}}
   }
@@ -42,9 +59,10 @@ export function forward(msg, env, configured) {
   throw Error('unsupported input')
 }
 
-export function safeReply(raw) {
+export function safeReply(raw,onReady) {
   const msg=JSON.parse(raw)
   if (msg.error) return JSON.stringify({error:{message:'Upstream rejected the request'}})
+  if(msg.setupComplete || msg.setup_complete) onReady?.()
   return raw
 }
 
@@ -100,18 +118,23 @@ export function bridge(client, upstream, timed=false) {
     s.addEventListener('error', ()=>close(1011))
   }
   return (env,initial=null) => {
+    let ready=false, firstInput=true
+    const markReady=()=>{ready=true}
     client.addEventListener('message', ({data})=>{
       if (closed) return
       try {
         if (typeof data !== 'string') return close(1008)
         if (utf8.encode(data).length>65536) return close(1009)
-        const frame=forward(JSON.parse(data),env,configured)
+        const msg=JSON.parse(data)
+        const seed=env.history && configured && ready && firstInput && msg.clientContent
+        const frame=seed?historyFrame(msg,env.profile==='deep'):forward(msg,env,configured)
+        if(configured) firstInput=false
         upstream.send(JSON.stringify(frame)); configured=true
       } catch { close(1008) }
     })
     upstream.addEventListener('message',({data})=>{
       if (closed) return
-      try { client.send(safeReply(typeof data==='string' ? data : new TextDecoder().decode(data))) }
+      try { client.send(safeReply(typeof data==='string' ? data : new TextDecoder().decode(data),markReady)) }
       catch { close(1011) }
     })
     client.accept(); upstream.accept()
@@ -183,6 +206,7 @@ export default {
     const profile=req.headers.get('X-Orange-Mode')??'standard'
     if(!['standard','deep','companion'].includes(profile))return json({error:'Unsupported mode'},400)
     env.profile=profile
+    env.history=req.headers.get('X-Orange-History')==='1' && (profile!=='standard' || env.MODEL==='gemini-4-live')
     if(req.headers.get('Upgrade')?.toLowerCase()!=='websocket') return json({error:'WebSocket required'},426)
     try {
       const response=await fetch(provider(env),{headers:{Upgrade:'websocket'},redirect:'manual'})
@@ -192,6 +216,7 @@ export default {
       bridge(client,response.webSocket,temporary)(env,initial)
       const headers=initial?{'X-Orange-Setup':'1'}:{}
       if(profile!=='standard')headers['X-Orange-Mode']=profile
+      if(env.history)headers['X-Orange-History']='1'
       return new Response(null,{status:101,webSocket:phone,headers})
     } catch {return json({error:'Connection failed'},502)}
   }
