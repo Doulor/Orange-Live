@@ -11,8 +11,8 @@ import kotlin.concurrent.thread
 
 /** One device pair per session. All callbacks run on audio threads. */
 class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> Unit) {
-    @Volatile var inputLevel = 0f
-    @Volatile var outputLevel = 0f
+    val input = VoiceMeter(16000)
+    val output = VoiceMeter(24000)
     @Volatile private var recording: AudioRecord? = null
     @Volatile private var track: AudioTrack? = null
     @Volatile private var closed = false
@@ -45,8 +45,7 @@ class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> 
                     val n = mic.read(frame,0,frame.size,AudioRecord.READ_BLOCKING)
                     if (recording !== mic) break
                     check(n > 0)
-                    val peak = pcmLevel(frame,n)
-                    inputLevel += (peak - inputLevel) * if (peak > inputLevel) .66f else .18f
+                    input.push(frame,0,n)
                     send(frame,n)
                 }
             } catch (_: Exception) {
@@ -60,7 +59,7 @@ class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> 
     fun mute() {
         val m = recording
         recording = null
-        inputLevel = 0f
+        input.clear()
         runCatching { m?.stop() }
     }
     fun enqueue(data: ByteArray) {
@@ -83,7 +82,7 @@ class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> 
             while (!closed) {
                 val entry = chunks.poll(155, TimeUnit.MILLISECONDS)
                 if (entry == null) {
-                    if (playbackState.silence()) { outputLevel = 0f; playback(false) }
+                    if (playbackState.silence()) { output.clear(); playback(false) }
                     continue
                 }
                 val (generation, data) = entry
@@ -93,7 +92,7 @@ class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> 
                 var pos = 0
                 while (pos < data.size && generation == epoch && !closed) {
                     val length = minOf(960, data.size-pos)
-                    outputLevel = pcmLevel(data,length,pos)
+                    output.push(data,pos,length)
                     val n = out.write(data,pos,length,AudioTrack.WRITE_BLOCKING)
                     if (generation != epoch || closed) break
                     check(n>0); pos += n
@@ -103,7 +102,7 @@ class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> 
         finally { track?.release(); track = null }
     }
     fun interrupt() {
-        playbackState.interrupt(); chunks.clear(); outputLevel = 0f
+        playbackState.interrupt(); chunks.clear(); output.clear()
         runCatching { track?.apply { pause(); flush() } }
     }
     fun close() { closed = true; mute(); interrupt(); writer?.interrupt() }

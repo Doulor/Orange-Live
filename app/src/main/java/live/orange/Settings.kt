@@ -6,7 +6,11 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import kotlin.math.roundToInt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -32,33 +36,20 @@ enum class Page(val title:String) {
     fun close() { keyboard.clearFocus(); stack.clear(); navigate(null) }
     fun back() { keyboard.clearFocus(); if(stack.isEmpty()) close() else navigate(stack.removeAt(stack.lastIndex)) }
     BackHandler(page!=null) { fx.tap(); back() }
-    var last by remember { mutableStateOf(Page.Settings) }
-    LaunchedEffect(page){ if(page!=null) last=page }
-    val duration=if(s.enabled("reduced")) 60 else 245
-    AnimatedVisibility(page!=null, enter=fadeIn(tween(duration)),exit=fadeOut(tween(160))) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(.56f)).press("关闭菜单"){close()})
-    }
-    AnimatedVisibility(page!=null,enter=scaleIn(tween(duration),.45f,TransformOrigin(.93f,.02f))+fadeIn(),
-        exit=scaleOut(tween(170),.7f,TransformOrigin(.94f,.02f))+fadeOut()) {
-        BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(12.dp),contentAlignment=Alignment.TopEnd) {
-            val maxH=maxHeight
-            val depth=stack.size.coerceAtMost(2)
-            val lift by animateDpAsState((depth*10).dp,tween(duration),label="stack")
-            Box(Modifier.widthIn(max=480.dp).fillMaxWidth()) {
-                repeat(depth) { i -> Box(Modifier.padding(top=(10*i).dp,start=((depth-i)*10).dp,end=((depth-i)*10).dp).fillMaxWidth().height(90.dp)
-                    .clip(RoundedCornerShape(29.dp)).background(Color(0xFF373638)).border(1.dp,Fog,RoundedCornerShape(29.dp))) }
-                Column(Modifier.padding(top=lift).heightIn(max=maxH-lift).fillMaxWidth().glass(s,30).padding(16.dp)) {
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        if(depth>0) { Round(G.Back,"返回上一级",size=38){ back() }; Spacer(Modifier.width(10.dp)) }
-                        Text((page?:last).title,Modifier.weight(1f).padding(start=4.dp),color=Paper,fontSize=20.sp,fontWeight=FontWeight.SemiBold)
-                        Round(G.Close,"关闭设置",size=38){close()}
-                    }
-                    Spacer(Modifier.height(15.dp))
-                    AnimatedContent(page?:last,transitionSpec={
-                        (fadeIn(tween(duration))+slideInHorizontally(tween(duration)){it/6}) togetherWith fadeOut(tween(90))
-                    },label="preferences") { current ->
-                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                            when(current) {
+    val currentPage=page ?: return
+    val duration=if(s.enabled("reduced")) 40 else 245
+    Box(Modifier.fillMaxSize().background(Ink).statusBarsPadding().navigationBarsPadding().imePadding(),contentAlignment=Alignment.TopCenter) {
+        Column(Modifier.widthIn(max=600.dp).fillMaxSize().padding(horizontal=16.dp)) {
+            Row(Modifier.fillMaxWidth().padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                Round(G.Back,"返回上一级",size=44){ back() }
+                Text(currentPage.title,Modifier.weight(1f).padding(horizontal=14.dp),color=Paper,fontSize=21.sp,fontWeight=FontWeight.SemiBold)
+                if(stack.isNotEmpty()) Round(G.Close,"关闭设置",size=44){ close() }
+            }
+            AnimatedContent(currentPage,transitionSpec={
+                (fadeIn(tween(duration))+slideInHorizontally(tween(duration)){it/8}) togetherWith fadeOut(tween(85))
+            },label="preferences") { current ->
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    when(current) {
                                 Page.Settings -> {
                                     RowItem(G.Link,"模型与连接",s.config?.model?:if(s.local) "本地预览" else "检查连接"){go(Page.Connection)}
                                     RowItem(G.Bars,"语音与音色",s.voice){go(Page.Voice)}
@@ -80,11 +71,8 @@ enum class Page(val title:String) {
                                 Page.Appearance -> {
                                     Caption("液态玻璃")
                                     LensTabs(s)
-                                    Box(Modifier.fillMaxWidth().height(79.dp).glass(s,28,true),contentAlignment=Alignment.Center) {
-                                        Row(verticalAlignment=Alignment.CenterVertically) {IconLine(G.Spark,Warm);Spacer(Modifier.width(8.dp));Text("Orange Live",fontSize=18.sp,color=Paper)}
-                                        Wave(s,Modifier.align(Alignment.BottomCenter).padding(horizontal=19.dp,vertical=6.dp).fillMaxWidth().height(19.dp))
-                                    }
-                                    SwitchLine(s,"matrix","录音时显示像素点阵")
+                                    MaterialDemo(s)
+                                    SwitchLine(s,"matrix","语音像素点阵")
                                     SwitchLine(s,"reduced","减弱动态效果")
                                     SwitchLine(s,"lite","省电绘制")
                                     Caption("省电模式下减少粒子、简化小橙，并降低波形刷新频率。低内存设备自动启用。")
@@ -107,7 +95,7 @@ enum class Page(val title:String) {
                                         Spacer(Modifier.height(10.dp));Text("Orange Live",color=Paper,fontSize=22.sp,fontWeight=FontWeight.SemiBold)
                                         Text("版本 ${BuildConfig.VERSION_NAME} · ${BuildConfig.BUILD_TYPE} (${BuildConfig.VERSION_CODE})",fontSize=13.sp,color=Soft)
                                     }
-                                    Caption("点按说话或停止。长按录音，上滑锁定，轻点小橙可以让它转个圈。连续消息会合并，点按展开，长按删除整组。")
+                                    Caption("从左侧边缘右滑打开侧栏。点一下麦克风开始说话，再点停止。轻点小橙让它转圈，也可以拖动后松手。连续消息会合并，点按展开，长按删除整组。")
                                     Caption("原生 Android · Jetpack Compose · OkHttp\n角色基于 Yogi Suria 的 Spin to Reveal 模板改编。")
                                     RowItem(G.Lock,"隐私与数据"){go(Page.Privacy)}
                                     RowItem(G.Link,"连接语音服务"){go(Page.Connection)}
@@ -118,14 +106,40 @@ enum class Page(val title:String) {
                                     Action(if(erase) "确认清空" else "确认移除") { if(erase) s.clear() else s.disconnect(); close() }
                                     RowItem(G.Back,"取消"){back()}
                                 }
-                            }
-                        }
                     }
                 }
             }
         }
     }
 }
+
+@Composable private fun MaterialDemo(s:Session) {
+    val scene=rememberScene()
+    val colors=remember { listOf(Color(0xFFFF8352),Color(0xFFFFC17A),Color(0xFFB698FF),Color(0xFF638FFF)) }
+    BoxWithConstraints(Modifier.fillMaxWidth().height(125.dp).clip(RoundedCornerShape(24.dp)),contentAlignment=Alignment.Center) {
+        val width=maxWidth*.54f
+        val travel=with(LocalDensity.current) { (maxWidth-width).toPx()*.5f }.coerceAtLeast(1f)
+        var fraction by remember { mutableFloatStateOf(0f) }
+        val drag=rememberDraggableState { delta -> fraction=(fraction+delta/travel).coerceIn(-1f,1f) }
+        Canvas(Modifier.fillMaxSize().capture(scene)) {
+            drawRect(Brush.linearGradient(colors))
+            val gap=10.dp.toPx()
+            for (i in -10..(size.width/gap).toInt()) {
+                val x=i*gap
+                drawLine(Color(0xB8171024),Offset(x,0f),Offset(x+size.height*.42f,size.height),3.dp.toPx())
+            }
+            drawCircle(Color(0xFFFFEFE0),size.height*.22f,Offset(size.width*.34f,size.height*.52f))
+            drawCircle(Color(0xFF272139),size.height*.15f,Offset(size.width*.66f,size.height*.34f))
+        }
+        Box(Modifier.offset { IntOffset((fraction*travel).roundToInt(),0) }.width(width).height(76.dp)
+            .glass(s,38,true,scene).draggable(drag,Orientation.Horizontal)
+            .semantics { contentDescription="左右拖动透镜" })
+    }
+    Caption(if(android.os.Build.VERSION.SDK_INT>=33 && !lowPower(s)) "左右拖动透镜，观察条纹在边缘的弯折。" else "当前为轻量模式，使用背景放大替代边缘折射。")
+    Caption("语音动效预览 · 不使用麦克风")
+    Wave(s,Modifier.fillMaxWidth().height(59.dp).clip(RoundedCornerShape(20.dp)).background(Fog).padding(18.dp,8.dp),preview=true)
+}
+
 @Composable private fun Connection(s:Session,forget:()->Unit) {
     var url by remember { mutableStateOf(s.address) }
     var access by remember { mutableStateOf("") }

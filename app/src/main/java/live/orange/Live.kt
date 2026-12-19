@@ -74,9 +74,39 @@ fun parseEvent(raw: String): Event {
         output = s.child("outputTranscription", "output_transcription")?.optString("text") ?: fallback.toString(), audio = pcm)
 }
 fun mergeDelta(old: String, next: String) = if (next.startsWith(old)) next else old + next
-enum class CaptureIntent {
-    OFF, OPEN, LOCKED;
-    fun begin(lock: Boolean) = if (lock || this == LOCKED) LOCKED else OPEN
+/** PCM16 mono. Two crossover filters split the voice spectrum without saving any audio. */
+class VoiceMeter(private val rate:Int) {
+    private fun coefficient(hz:Int) = 1.0-kotlin.math.exp(-2*Math.PI*hz/rate)
+    private val bass=coefficient(360)
+    private val treble=coefficient(2100)
+    private var slow=0.0
+    private var fast=0.0
+    @Volatile var low=0f; private set
+    @Volatile var mid=0f; private set
+    @Volatile var high=0f; private set
+    @Volatile var level=0f; private set
+
+    fun clear() { low=0f; mid=0f; high=0f; level=0f; slow=0.0; fast=0.0 }
+    fun push(bytes:ByteArray,offset:Int,count:Int) {
+        if(count<2) return
+        var l=0.0; var m=0.0; var h=0.0; var energy=0.0
+        for(i in offset until offset+count-1 step 2) {
+            val x=((bytes[i].toInt() and 255) or (bytes[i+1].toInt() shl 8)).toDouble()
+            slow+=bass*(x-slow); fast+=treble*(x-fast)
+            l+=slow*slow; m+=(fast-slow)*(fast-slow); h+=(x-fast)*(x-fast); energy+=x*x
+        }
+        val samples=count/2
+        val dt=samples.toDouble()/rate
+        val rise=1-kotlin.math.exp(-dt/.034)
+        val fall=1-kotlin.math.exp(-dt/.155)
+        fun follow(previous:Float,power:Double,gain:Double):Float {
+            val rms=(sqrt(power/samples)-55).coerceAtLeast(0.0)
+            val value=1-kotlin.math.exp(-rms/gain)
+            return (previous+(value-previous)*(if(value>previous) rise else fall)).toFloat()
+        }
+        low=follow(low,l,2900.0); mid=follow(mid,m,2250.0); high=follow(high,h,1400.0)
+        level=follow(level,energy,3800.0)
+    }
 }
 
 /** Only the current generation can restart the speaking indicator after a flush. */

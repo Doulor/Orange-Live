@@ -65,8 +65,15 @@ class Session(app: Application) : AndroidViewModel(app) {
     var checking by mutableStateOf(false); private set
     var listening by mutableStateOf(false); private set
     var speaking by mutableStateOf(false); private set
-    private var capture by mutableStateOf(CaptureIntent.OFF)
-    val locked get() = capture == CaptureIntent.LOCKED
+    var waiting by mutableStateOf(false); private set
+    private val replyTimeout = Runnable {
+        if (waiting) fail("暂未收到回答，请重新连接后再试")
+    }
+    private fun awaitReply(value:Boolean) {
+        main.removeCallbacks(replyTimeout)
+        waiting=value
+        if(value) main.postDelayed(replyTimeout,45000L)
+    }
     val lines = mutableStateListOf<Line>()
     val local get() = address.isBlank()
     val status get() = when {
@@ -88,9 +95,10 @@ class Session(app: Application) : AndroidViewModel(app) {
     private var generation = 0L
     private var mutedTurn = false
     private var queuedText: String? = null
-    private val micWanted get() = capture != CaptureIntent.OFF
+    private var micWanted = false
     val active get() = online || connecting || listening
-    fun level() = audio?.let { if(speaking) it.outputLevel else it.inputLevel } ?: 0f
+    fun meter():VoiceMeter? = audio?.let { if(speaking) it.output else if(listening) it.input else null }
+    fun level() = meter()?.level ?: 0f
     fun delete(ids: Set<Long>) { lines.removeAll { it.id in ids } }
     fun clear() { stop(); lines.clear(); notice="对话已清空" }
     fun disconnect() {
@@ -104,7 +112,7 @@ class Session(app: Application) : AndroidViewModel(app) {
         audio?.close(); audio=null
         socket?.cancel(); socket=null
         connecting=false; online=false; listening=false; speaking=false; checking=false
-        capture=CaptureIntent.OFF; mutedTurn=false; queuedText=null; myTurn=null; aiTurn=null
+        micWanted=false; awaitReply(false); mutedTurn=false; queuedText=null; myTurn=null; aiTurn=null
     }
     private fun transcript(mine:Boolean, text:String) {
         if (text.isEmpty()) return
@@ -166,18 +174,20 @@ class Session(app: Application) : AndroidViewModel(app) {
             if(ws!=null && (ws.queueSize()>256000 || !ws.send(audioFrame(bytes,n)))) deliver(g) { fail("网络拥堵，已暂停语音") }
         }
     }
-    fun beginMic(lock:Boolean=false) {
+    fun beginMic() {
         if (checking || connecting || listening) return
-        notice=""; capture=capture.begin(lock)
+        notice=""; micWanted=true; awaitReply(false)
         if(local || online) startMic() else connect()
     }
-    fun lockMic() { if (micWanted) capture=capture.begin(true) }
     fun endMic() {
         if(local || connecting) { stop(); return }
-        capture=CaptureIntent.OFF; listening=false; audio?.mute(); socket?.send(END_AUDIO)
+        if(!listening) return
+        micWanted=false; listening=false; audio?.mute()
+        if(socket?.send(END_AUDIO)!=true) { fail("无法结束语音输入，请重新连接"); return }
+        if(!speaking && aiTurn==null && myTurn!=null) awaitReply(true)
     }
     fun interrupt() {
-        mutedTurn=true; speaking=false; audio?.interrupt()
+        awaitReply(false); mutedTurn=true; speaking=false; audio?.interrupt()
         if (!listening) { stop(); notice="已停止播放" }
     }
     fun send(text:String) {
@@ -190,11 +200,13 @@ class Session(app: Application) : AndroidViewModel(app) {
     }
     private fun flushText() {
         val text=queuedText ?: return
-        if(socket?.send(textFrame(text))==true) { lines.add(Line(++sequence,true,text)); queuedText=null }
+        if(socket?.send(textFrame(text))==true) { lines.add(Line(++sequence,true,text)); queuedText=null; awaitReply(true) }
         else fail("发送失败，请重新连接")
     }
     private fun accept(e: Event) {
         if(e.ready && connecting) { online=true; connecting=false; startMic(); flushText() }
+        if(e.done || e.interrupted || e.output.isNotEmpty() || e.audio.isNotEmpty()) awaitReply(false)
+        else if(e.input.isNotEmpty() && !listening && !mutedTurn) awaitReply(true)
         if(e.interrupted) { audio?.interrupt(); speaking=false; mutedTurn=false; myTurn=null; aiTurn=null }
         if(enabled("captions")) { transcript(true,e.input); if(!mutedTurn) transcript(false,e.output) }
         if(!mutedTurn && enabled("play")) e.audio.forEach { devices().enqueue(it) }

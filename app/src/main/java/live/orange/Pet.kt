@@ -10,7 +10,9 @@ import android.view.Choreographer
 import android.view.TextureView
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.*
+import androidx.compose.ui.graphics.drawscope.*
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -32,7 +34,18 @@ private class Face {
     @Volatile var foreground = true
     @Volatile var tilt = false
     @Volatile var talking = false
+    @Volatile var thinking = false
+    @Volatile var dragging = false
+    @Volatile var release = 0L
+    @Volatile var pullX = 0f
+    @Volatile var pullY = 0f
     @Volatile var spin = 0L
+    fun pose(result:OrbPose, now:Long, time:Float, level:Float, reduced:Boolean) {
+        val seconds=((now-release)*1e-9f).coerceIn(0f,1f)
+        val spring=if(dragging) 1f else if(seconds>=1f) 0f else exp(-6.8f*seconds)*cos(13f*seconds)
+        result.update(time,if(spin==0L) 10f else ((now-spin)*1e-9f).coerceAtLeast(0f),pullX*spring,pullY*spring,
+            dragging,tilt,talking,thinking,level,reduced)
+    }
     @Volatile var x = 0f
     @Volatile var y = 0f
 }
@@ -50,19 +63,43 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, onSpin:
     val feedback=LocalFeedback.current
     var fallback by remember { mutableStateOf(false) }
     val simple = fallback || lowPower(s) || s.enabled("reduced")
-    face.tilt=s.listening; face.talking=s.speaking
-    val spin = { face.spin=System.nanoTime(); feedback.tap(); onSpin() }
+    face.tilt=s.listening; face.talking=s.speaking; face.thinking=s.connecting || s.waiting
+    val onTap by rememberUpdatedState(onSpin)
+    val spin = { face.spin=System.nanoTime(); feedback.tap(); onTap() }
     val bounce=remember { Animatable(1f) }
     val reduced=s.enabled("reduced")
+    val scope=rememberCoroutineScope()
     Box(modifier.graphicsLayer { scaleX=bounce.value; scaleY=bounce.value }
         .semantics { contentDescription="小橙，轻点旋转"; onClick { spin(); true } }
-        .pointerInput(big,reduced) {
-            detectTapGestures(onPress={ point ->
-                face.x=(point.x/size.width-.5f)*2; face.y=point.y/size.height-.6f
-                if(!reduced) bounce.animateTo(.95f,tween(75))
-                if (tryAwaitRelease()) spin()
-                if(!reduced) bounce.animateTo(1f,spring(.42f,430f))
-            })
+        .pointerInput(big,reduced,paused) {
+            if(paused) return@pointerInput
+            awaitEachGesture {
+                val down=awaitFirstDown()
+                down.consume()
+                val w=size.width.coerceAtLeast(1).toFloat(); val h=size.height.coerceAtLeast(1).toFloat()
+                face.x=(down.position.x/w-.5f)*2; face.y=down.position.y/h-.6f
+                if(!reduced) scope.launch { bounce.animateTo(.94f,tween(75)) }
+                var tap=false
+                try {
+                    while(true) {
+                        val p=awaitPointerEvent().changes.firstOrNull { it.id==down.id } ?: break
+                        if(p.isConsumed) break
+                        if(!p.pressed) { tap=!face.dragging; p.consume(); break }
+                        val delta=p.position-down.position
+                        if(!big && !reduced && (face.dragging || delta.getDistance()>viewConfiguration.touchSlop)) {
+                            face.pullX=(delta.x/(.23f*w)).coerceIn(-1f,1f)
+                            face.pullY=(delta.y/(.23f*h)).coerceIn(-1f,1f)
+                            face.dragging=true
+                            face.x=face.pullX; face.y=face.pullY
+                            p.consume()
+                        }
+                    }
+                } finally {
+                    if(face.dragging) { face.release=System.nanoTime(); face.dragging=false }
+                    if(tap) spin()
+                    if(!reduced) scope.launch { bounce.animateTo(1f,spring(.43f,480f)) }
+                }
+            }
         }) {
         if (!simple) AndroidView(factory={ ctx ->
             TextureView(ctx).apply {
@@ -70,16 +107,36 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, onSpin:
                 surfaceTextureListener=PetSurface(this,face,big,s::level) { fallback=true }
             }
         },modifier=Modifier.fillMaxSize()) else {
-            val clock=remember { Animatable(0f) }
-            LaunchedEffect(reduced,paused) { if (!reduced && !paused) clock.animateTo(1f,infiniteRepeatable(tween(3850,easing=LinearEasing))) }
+            val pose=remember { OrbPose() }
+            val time=if(!paused) clock(s,24000) else remember { mutableFloatStateOf(0f) }
+            val colors=remember { listOf(Color(0xFFFFF1BB),Color(0xFFFFAC47),Color(0xFFFF691F),Color(0xFFFFC383)) }
             Canvas(Modifier.fillMaxSize().clipToBounds()) {
-                val t=clock.value
-                val r=size.width*(if(big) .79f else .335f)*(1f+.014f*sin(t*6.283f))
-                val c=Offset(size.width/2,if(big) size.height*.48f+r else size.height*.78f)
-                drawCircle(Brush.radialGradient(listOf(Color(0xFFFFF2CB),Color(0xFFFFB064),Color(0xFFFF692C),Color(0xFFFFDFAC)),c-Offset(.16f*r,.18f*r),1.17f*r),r,c)
-                val eyeH=r*(if (t in .46f.. .495f) .023f else .21f)
-                for(sign in listOf(-1,1)) drawRoundRect(Color.White, c + Offset((sign*.2f-.066f)*r,-.24f*r-eyeH/2),Size(.132f*r,eyeH),CornerRadius(.07f*r))
-                if (s.speaking) drawCircle(Color.White,r*(.035f+.055f*s.level()),c)
+                face.pose(pose,System.nanoTime(),time.value*24f,s.level(),reduced)
+                val r=if(big) min(size.width*.79f,size.height*.51f) else size.minDimension*pose.rx
+                if(r<1f) return@Canvas
+                val c=if(big) Offset(size.width/2,min(size.height*.48f+r,size.height*.86f)) else Offset(size.width*pose.x,size.height*pose.y)
+                scale(1f,if(big) 1f else pose.ry/pose.rx,c) {
+                    drawCircle(Brush.radialGradient(colors,c-Offset(.16f*r,.18f*r),1.17f*r),r,c)
+                    drawArc(Color.White.copy(.53f),211f,82f,false,c-Offset(.88f*r,.88f*r),Size(1.76f*r,1.76f*r),style=Stroke(.055f*r,cap=StrokeCap.Round))
+                    rotate(pose.roll*57.296f,c) {
+                        val visibility=(cos(pose.turn)*2f).coerceIn(0f,1f)
+                        val ink=Color.White.copy(visibility)
+                        val origin=c+Offset((pose.gazeX*.17f+sin(pose.turn)*.48f)*r,-pose.gazeY*.1f*r)
+                        val eyeH=.22f*r*pose.eyes
+                        for(sign in -1..1 step 2) {
+                            val at=origin+Offset(sign*.2f*r,-.23f*r)
+                            when(pose.expression) {
+                                Expression.Dizzy -> for(k in -1..1 step 2) {
+                                    val d=Offset(.07f*r,k*.07f*r)
+                                    drawLine(ink,at-d,at+d,.046f*r,StrokeCap.Round)
+                                }
+                                Expression.Happy -> drawArc(ink,185f,170f,false,at-Offset(.09f*r,.06f*r),Size(.18f*r,.15f*r),style=Stroke(.048f*r,cap=StrokeCap.Round))
+                                else -> drawRoundRect(ink,at-Offset(.066f*r,eyeH/2),Size(.132f*r,eyeH),CornerRadius(.07f*r))
+                            }
+                        }
+                        if(pose.mouth>0f) drawCircle(ink,r*(.02f+.05f*pose.mouth),origin)
+                    }
+                }
             }
         }
     }
@@ -124,7 +181,12 @@ private class OrbGL(val face:Face,val big:Boolean,val level:()->Float):Choreogra
         put(floatArrayOf(-1f,-1f,1f,-1f,-1f,1f,1f,1f)); position(0)
     }
     private val start=System.nanoTime()
+    private val pose=OrbPose()
     private var tilt=0f
+    private var smile=0f
+    private var focus=0f
+    private var dizzy=0f
+    private var mouth=0f
     private fun u(name:String)=uniforms.getOrPut(name) { glGetUniformLocation(program,name) }
     private fun f(name:String,v:Float) = glUniform1f(u(name),v)
     private fun attach(kind:Int,src:String) {
@@ -165,24 +227,29 @@ private class OrbGL(val face:Face,val big:Boolean,val level:()->Float):Choreogra
         val t=(now-start)*1e-9f
         val elapsed=((now-face.spin)*1e-9f).coerceAtLeast(0f)
         val spin=(1f-elapsed/.94f).coerceIn(0f,1f)
-        val r=(if(big) min(w*.79f,h*.51f) else w*.335f)*(1f+.016f*sin(t*1.64f))
+        face.pose(pose,now,t,level(),false)
+        val r=if(big) min(w*.79f,h*.51f)*(1f+.016f*sin(t*1.64f)) else min(w,h)*pose.rx
         glUniform2f(u("res"),w.toFloat(),h.toFloat()); f("radius",r); f("time",t)
-        glUniform2f(u("center"),w*.5f,if(big) min(h*.48f+r,h*.86f) else h*.78f)
-        tilt+=((if(face.tilt) .21f else 0f)-tilt)*.07f
-        val a=-6.283185f*spin*spin + .045f*sin(t*.89f)
+        f("stretch",if(big) 1f else pose.ry/pose.rx)
+        glUniform2f(u("center"),if(big) w*.5f else w*pose.x,if(big) min(h*.48f+r,h*.86f) else h*pose.y)
+        tilt+=((if(big) 0f else pose.roll)-tilt)*.13f
+        val a=if(big) -6.283185f*spin*spin + .045f*sin(t*.89f) else pose.turn
         val b=tilt+.023f*sin(t*1.3f)
         val ca=cos(a); val sa=sin(a); val cb=cos(b); val sb=sin(b)
         matrix[0]=ca*cb; matrix[1]=ca*sb; matrix[2]=sa
         matrix[3]=-sb; matrix[4]=cb; matrix[5]=0f
         matrix[6]=-sa*cb; matrix[7]=-sa*sb; matrix[8]=ca
         glUniformMatrix3fv(u("rot"),1,false,matrix,0)
-        val blink=abs((t%4.2f)-2.5f)
-        f("open",(blink/.11f).coerceIn(.06f,1f))
-        f("press",if(face.talking) (.42f+level()*.65f).coerceAtMost(1f) else spin)
+        smile+=(pose.smile-smile)*.23f
+        focus+=(pose.focus-focus)*.16f
+        dizzy+=(pose.dizzy-dizzy)*.27f
+        mouth+=(pose.mouth-mouth)*.30f
+        f("open",pose.eyes)
+        f("press",if(big) spin else mouth)
         f("flood",if(elapsed<.86f) elapsed/.86f else 0f)
         glUniform2f(u("touchAt"),face.x,face.y)
-        glUniform2f(u("look"),.28f*sin(t*.97f)+spin*face.x,.2f*cos(t*1.31f)-spin*face.y)
-        glUniform3f(u("mood"),if(elapsed in .82f..1.33f) sin((elapsed-.82f)*6.16f) else 0f,0f,0f)
+        glUniform2f(u("look"),pose.gazeX+spin*face.x,pose.gazeY-spin*face.y)
+        glUniform3f(u("mood"),smile,focus,dizzy)
         glDrawArrays(GL_TRIANGLE_STRIP,0,4)
         if(eglSwapBuffers(display,surface)) request()
     }

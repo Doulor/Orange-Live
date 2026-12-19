@@ -14,7 +14,7 @@ export function forward(msg, env, configured) {
   if (!configured) {
     const voiceName = msg.setup?.generationConfig?.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName
     if (!voices(env).includes(voiceName)) throw Error('voice')
-    return {setup:{model:env.MODEL, generationConfig:{responseModalities:['AUDIO'],
+    return {setup:{model:env.MODEL.startsWith('models/')?env.MODEL:'models/'+env.MODEL, generationConfig:{responseModalities:['AUDIO'],
       speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName}}}},
       inputAudioTranscription:{}, outputAudioTranscription:{}}}
   }
@@ -35,7 +35,7 @@ export function safeReply(raw) {
   return raw
 }
 
-function bridge(client, upstream) {
+export function bridge(client, upstream) {
   let configured=false, closed=false
   const close = (code=1000) => {
     if (closed) return
@@ -48,6 +48,7 @@ function bridge(client, upstream) {
   }
   return env => {
     client.addEventListener('message', ({data})=>{
+      if (closed) return
       try {
         if (typeof data !== 'string' || data.length>65536) return close(1009)
         const frame=forward(JSON.parse(data),env,configured)
@@ -55,6 +56,7 @@ function bridge(client, upstream) {
       } catch { close(1008) }
     })
     upstream.addEventListener('message',({data})=>{
+      if (closed) return
       try { client.send(safeReply(typeof data==='string' ? data : new TextDecoder().decode(data))) }
       catch { close(1011) }
     })

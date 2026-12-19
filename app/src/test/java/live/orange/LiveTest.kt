@@ -5,12 +5,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveTest {
-    @Test fun holdingThenSlidingKeepsTheRecordingLockedUntilExplicitStop() {
-        val hold = CaptureIntent.OPEN
-        assertEquals(CaptureIntent.LOCKED, hold.begin(true))
-        assertEquals(CaptureIntent.LOCKED, hold.begin(true).begin(false))
-        assertEquals(CaptureIntent.OPEN, CaptureIntent.OFF.begin(false))
-        assertEquals(CaptureIntent.LOCKED, CaptureIntent.OFF.begin(true))
+    @Test fun spectrumTracksPitchAndReleasesIntoSilence() {
+        for (rate in listOf(16000,24000)) {
+            val meter=VoiceMeter(rate)
+            fun tone(hz:Int):ByteArray {
+                val pcm=java.nio.ByteBuffer.allocate(rate/25).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                repeat(rate/50) { i -> pcm.putShort((5500*kotlin.math.sin(2*Math.PI*hz*i/rate)).toInt().toShort()) }
+                return pcm.array()
+            }
+            val low=tone(140); val high=tone(4700); val mute=tone(0)
+            repeat(12) {meter.push(low,0,low.size)}
+            assertTrue(meter.low>meter.high*3 && meter.level>.4f)
+            repeat(24) {meter.push(high,0,high.size)}
+            assertTrue(meter.high>meter.low*3)
+            meter.push(mute,0,mute.size)
+            assertTrue(meter.level>.2f)
+            repeat(65) {meter.push(mute,0,mute.size)}
+            assertTrue(meter.level<.005f)
+        }
     }
     @Test fun playbackRestartsWithoutWaitingForSilenceAfterInterruption() {
         val play = PlaybackState()

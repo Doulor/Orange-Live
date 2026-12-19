@@ -9,8 +9,8 @@ android {
         applicationId 'live.orange'
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName '0.1.0'
+        versionCode 2
+        versionName '0.2.0'
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/orangeAssets'))
     buildFeatures { compose true; buildConfig true }
@@ -32,15 +32,15 @@ android {
 
 dependencies {
     implementation 'androidx.activity:activity-compose:1.9.3'
-    implementation 'androidx.compose.foundation:foundation:1.6.8'
+    implementation 'androidx.compose.foundation:foundation:1.7.8'
     implementation 'androidx.compose.material3:material3:1.2.1'
-    implementation 'androidx.compose.material:material-icons-core:1.6.8'
+    implementation 'androidx.compose.material:material-icons-core:1.7.8'
     implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
     testImplementation 'org.robolectric:robolectric:4.14.1'
-    testImplementation 'androidx.compose.ui:ui-test-junit4:1.6.8'
+    testImplementation 'androidx.compose.ui:ui-test-junit4:1.7.8'
 }
 
 // Only the sphere stage from the locally supplied template is needed in the app.
@@ -65,18 +65,15 @@ tasks.register('orangeAssets') {
                 }
                 fragment = source.substring(0,source.indexOf('*/')+2) + '\n' + block('STAGE').replace('${NOISE}',block('NOISE'))
                 // Fade the outer glow into Compose rather than drawing an opaque rectangle.
-                fragment = fragment.replace('uniform vec2 res;', 'uniform vec2 res; uniform float compactPet;')
+                fragment = fragment.replace('uniform vec2 res;', 'uniform vec2 res; uniform float stretch; uniform float compactPet;')
+                    .replace('vec2 q = (fc - center) / radius;', 'vec2 q = (fc - center) / vec2(radius, radius * stretch);')
                 fragment = fragment.replace('gl_FragColor = vec4(col + grain, 1.0);', '''
                 float alpha = body < 0.0 ? 1.0 : max(clamp(glowAmt,0.0,0.8), max(col.r, max(col.g,col.b)));
                 if (compactPet > 0.5) {
-                    float edgeY = q.y - 0.265 + 0.145 * q.x * q.x;
-                    float bend = max(0.0, 0.24 - abs(body - edgeY));
-                    float dome = max(body, edgeY) + bend * bend / 0.96;
-                    float cover = 1.0 - smoothstep(-2.0/radius, 0.0, dome);
-                    float haloMask = (1.0 - smoothstep(-0.07, 0.14, edgeY)) * smoothstep(-0.04, 0.02, body);
-                    float rim = smoothstep(-0.065,0.0,dome) * smoothstep(-0.12,0.0,edgeY);
-                    col = mix(bg * haloMask, mix(col, vec3(1.0,0.86,0.68),rim*0.45),cover);
-                    alpha = mix(clamp(glowAmt,0.0,0.8)*haloMask,1.0,cover);
+                    vec2 inset = min(fc, res - fc);
+                    float fade = smoothstep(0.0, 0.09 * radius, min(inset.x, inset.y));
+                    alpha *= fade;
+                    col *= fade;
                 }
                 gl_FragColor = vec4(clamp(col + grain, vec3(0.0),vec3(alpha)), alpha);''')
             }

@@ -58,6 +58,11 @@ class Feedback(private val view:View,val s:Session) {
 }
 
 enum class G(val path:String) {
+    Menu("M4 8h16 M4 16h11"),
+    Search("M16 16l5 5 M18 10.5a7.5 7.5 0 1 1-15 0a7.5 7.5 0 1 1 15 0"),
+    Compose("M20 13v5q0 3-3 3H6q-3 0-3-3V7q0-3 3-3h5 M9 15l1-4L19 2l3 3-9 9z"),
+    Chat("M4 17Q2 15 2 11Q2 3 12 3T22 11Q22 19 12 19H9L4 21Z"),
+    Settings("M9 4l1-2h4l1 2 2 1 2-.3 2 3.6-1.5 1.8v3.8l1.5 1.8-2 3.6-2-.3-2 1-1 2h-4l-1-2-2-1-2 .3-2-3.6 1.5-1.8v-3.8L3 8.3l2-3.6 2 .3z M15.5 12a3.5 3.5 0 1 1-7 0a3.5 3.5 0 1 1 7 0"),
     Mic("M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4 M9 22h6"),
     Bars("M3 10v4 M7.5 5v14 M12 2v20 M16.5 7v10 M21 9v6"),
     Sliders("M3 7h4 M11 7h10 M3 17h11 M18 17h3 M7 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0 M14 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0"),
@@ -106,52 +111,100 @@ private val hues=listOf(Color(0xFFFF9061),Color(0xFFFFD873),Color(0xFF89EBB8),Co
     }
     return value
 }
-@Composable fun Modifier.glass(s:Session,r: Int=32,shimmer:Boolean=false):Modifier {
-    val type=s.glass
-    val phase=if(shimmer) clock(s,8700) else remember { mutableFloatStateOf(.17f) }
-    val shape=RoundedCornerShape(r.dp)
-    return this.clip(shape).drawWithCache {
-        val radius=CornerRadius(min(r.dp.toPx(),size.height/2))
-        val base=Color(listOf(0xFF29212B,0xFF242429,0xFF17171B,0xFF393940)[type])
-        val wash=Brush.linearGradient(when(type){
-            0 -> listOf(Color(0x4072CCFF),Color(0x1BDA96FF),Color(0x06FFFFFF),Color(0x35FF9969))
-            1 -> listOf(Color(0x20FFFFFF),Color(0x03FFFFFF),Color(0x05FF9443),Color(0x14FFFFFF))
-            2 -> listOf(Color(0x22FFFFFF),Color.Transparent,Color(0x25FFFFFF),Color.Transparent)
-            else -> listOf(Color(0x23FFFFFF),Color(0x0EFFFFFF))
-        })
-        val rim=Brush.sweepGradient(hues.map { it.copy(alpha=if(type==0) .92f else .69f) })
-        val glint=Brush.verticalGradient(listOf(Color.White.copy(alpha=.31f),Color.Transparent,Color.White.copy(alpha=.09f)))
-        val stroke=Stroke(1.5.dp.toPx())
-        val path=Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero,size),radius)) }
-        val ring=Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero,size),radius)); val pad=1.dp.toPx(); addRoundRect(RoundRect(Rect(pad,pad,size.width-pad,size.height-pad),CornerRadius(max(0f,radius.x-pad)))); fillType=PathFillType.EvenOdd }
-        onDrawBehind {
-            drawPath(path,base); drawPath(path,wash)
-            if(shimmer) clipPath(ring) { rotate(phase.value*360f) { drawCircle(rim,radius=size.maxDimension) } }
-            drawPath(path,glint,style=stroke)
+private fun spectrum(phase:Float):Color {
+    val u=(phase-floor(phase))*7f
+    val i=u.toInt().coerceIn(0,6)
+    return lerp(hues[i],hues[i+1],u-i)
+}
+
+// The background is recorded before the lens, so scrolling text and the moving light
+// are both refracted while controls retain their original shape and sharpness.
+@Composable fun Ambient(s:Session,active:Boolean,paused:Boolean) {
+    val phase=if(!paused) clock(s,16000) else remember { mutableFloatStateOf(0f) }
+    val lite=lowPower(s)
+    val thinking=s.waiting || s.connecting
+    Canvas(Modifier.fillMaxSize()) {
+        val w=size.width; val h=size.height
+        if(w<=0f || h<=0f) return@Canvas
+        val angle=phase.value*6.283185f
+        val center=Offset(w*.5f,h*.43f)
+        drawCircle(Brush.radialGradient(listOf(Color(0x1AFF853C),Color.Transparent),center,w*.53f),w*.53f,center)
+        val a=s.level()
+        val top=Offset(w*(.24f+.17f*cos(angle)),0f)
+        drawCircle(Brush.radialGradient(listOf(Color(0x2CFF9154),Color.Transparent),top,w*.41f),w*.41f,top)
+        val count=if(lite) 3 else 5
+        for (j in 0 until count) {
+            val f=j.toFloat()/count
+            val at=(f+phase.value)%1f
+            val x=if(thinking) .5f+.3f*sin(angle*6f)+.13f*(f-.5f) else at
+            val amp=if(active) .18f+a*.40f else .10f
+            val r=min(w*.44f,(if(active) 116.dp else 87.dp).toPx())
+            val c=Offset(w*x,h-39.dp.toPx()-a*22.dp.toPx()*sin(angle*4f+f*6.28f))
+            val color=spectrum(f+.06f).copy(alpha=amp*sin(PI.toFloat()*at).coerceIn(0f,1f))
+            drawCircle(Brush.radialGradient(listOf(color,Color.Transparent),c,r),r,c)
         }
     }
 }
-@Composable fun Wave(s:Session,modifier:Modifier) {
-    val phase=clock(s,4800); val lite=lowPower(s); val active=s.listening || s.speaking
-    val pixels=s.enabled("matrix") && active
-    Canvas(modifier) {
-        val spacing=if(lite) 7.dp.toPx() else 4.4.dp.toPx()
-        val count=(size.width/spacing).toInt().coerceAtLeast(1)
-        val a=phase.value; val volume=if(active) .2f+.8f*s.level() else .06f
-        for(i in 0 until count) {
-            val x=(i+a*8%1)*spacing
-            val f=x/size.width
-            val u=(f*1.25f-a+1f)%1f*7f; val j=u.toInt().coerceIn(0,6)
-            val paint=lerp(hues[j],hues[j+1],u-j)
-            val env=sin(f*PI).toFloat().coerceAtLeast(0f)
-            val h=volume*env*(.22f+.47f*abs(sin(10*f+6.28f*a))+.29f*abs(sin(26*f-18.85f*a)))
-            val bottom=size.height-2.dp.toPx()
-            val y=bottom-h*size.height*.9f
-            if (pixels) {
-                var d=bottom-spacing
-                while (d>y) { drawCircle(Paper.copy(alpha=.81f),1.dp.toPx(),Offset(x,d)); d-=spacing }
+
+/** Morph a resting dotted ribbon into a voice spectrum, or gather it into a travelling beam. */
+@Composable fun Wave(s:Session,modifier:Modifier,paused:Boolean=false,preview:Boolean=false) {
+    val phase=if(!paused) clock(s,6000) else remember { mutableFloatStateOf(0f) }
+    val lite=lowPower(s); val matrix=s.enabled("matrix"); val reduced=s.enabled("reduced")
+    val waiting=s.connecting || s.waiting
+    val speaking=s.speaking
+    val live=s.listening || speaking || preview
+    val beam=animateFloatAsState(if(waiting) 1f else 0f,tween(if(reduced)0 else 380),label="beam")
+    val power=animateFloatAsState(if(live) 1f else 0f,tween(if(reduced)0 else 310),label="voice")
+    Canvas(modifier.clipToBounds()) {
+        val w=size.width; val h=size.height
+        if(w<=1f || h<=1f) return@Canvas
+        val progress=phase.value; val t=progress*6.283185f
+        val m=s.meter()
+        val level=if(preview) .36f+.48f*abs(sin(3*t)) else m?.level ?: 0f
+        val mix=beam.value; val energy=power.value*level
+        val sweep=.5f-.38f*cos(t*3f)
+        val base=h-2.dp.toPx(); val n=if(lite) 4 else 6
+        val gap=(if(lite) 6.dp else 3.6.dp).toPx()
+        val count=(w/gap).roundToInt().coerceAtLeast(2)
+        val spacing=w/count
+        val direction=if(speaking) -1 else 1
+        val height=base.coerceAtLeast(1f)
+        for(j in 0 until n) {
+            val f=j.toFloat()/n
+            val p=(f+direction*progress+1f)%1f
+            val band=if(preview) .7f*abs(sin(t*(j%3+2)+j)) else when(j%3){0->m?.low;1->m?.mid;else->m?.high} ?: 0f
+            val a=sin(p*PI.toFloat()).coerceAtLeast(0f)
+            val x=(p*(1f-mix)+mix*(sweep+.17f*(p-.5f)))*w
+            val r=w*(.18f+.05f*band-.08f*mix)
+            val c=Offset(x,base)
+            val color=spectrum(f).copy(alpha=(.19f+power.value*band*.62f+mix*.44f).coerceAtMost(.92f)*a)
+            scale(1f,(height*(.63f+energy*.94f)/r).coerceAtMost(2f),c) {
+                drawCircle(Brush.radialGradient(listOf(color,Color.Transparent),c,r),r,c)
             }
-            drawCircle(paint.copy(alpha=.25f+env*.74f),(.8f+env*.68f).dp.toPx(),Offset(x,if(pixels) bottom else y))
+        }
+        for(i in 0 until count) {
+            val f=(i+.5f)/count; val x=w*f
+            val edge=sin(f*PI.toFloat()).coerceAtLeast(0f)
+            val b=exp(-((f-sweep)*(f-sweep))*95f)
+            val color=spectrum(f-direction*progress)
+            val lo=if(preview) abs(sin(t*2)) else m?.low ?: 0f
+            val mid=if(preview) abs(cos(t*3)) else m?.mid ?: 0f
+            val hi=if(preview) abs(sin(t*5)) else m?.high ?: 0f
+            val voice=.14f*energy+power.value*(.54f*lo*abs(sin(f*7f+t))+.48f*mid*abs(sin(f*17f-2*t))+.33f*hi*abs(sin(f*44f+3*t)))
+            val lift=(edge*voice*(1f-mix)+mix*b*.68f).coerceIn(0f,.95f)
+            val y=base-height*lift
+            val alpha=(.13f+.80f*edge*(1f-mix)+.8f*mix*b).coerceIn(0f,1f)
+            if(matrix && !lite) {
+                var dy=base-spacing
+                while(dy>y) {
+                    val top=(1-(base-dy)/height).coerceIn(.1f,1f)
+                    drawCircle(lerp(color,Paper,.60f).copy(alpha=alpha*top),.92.dp.toPx(),Offset(x,dy))
+                    dy-=spacing
+                }
+            } else if(lift>.04f) {
+                drawLine(color.copy(alpha=alpha*.78f),Offset(x,base),Offset(x,y),1.7.dp.toPx(),StrokeCap.Round)
+            }
+            drawCircle(color.copy(alpha=alpha),(.75f+alpha*.53f).dp.toPx(),Offset(x,base))
         }
     }
 }
