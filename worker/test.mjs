@@ -122,7 +122,12 @@ test('only explicit server profiles enable companion flags, including early setu
   for(const frame of [standard,deep]){
     assert.equal(frame.generationConfig.enableAffectiveDialog,undefined);assert.equal(frame.proactivity,undefined)
   }
-  assert.match(companion.model,/^models\/gemini-2\.5-flash-native-audio/)
+  assert.equal(deep.model,'models/gemini-3.8-live-extended-thinking')
+  assert.deepEqual(deep.generationConfig.thinkingConfig,{thinkingLevel:'MEDIUM'})
+  assert.equal(companion.model,'models/gemini-2.5-flash-native-audio-preview-12-2025')
+  assert.deepEqual(companion.inputAudioTranscription,{})
+  assert.match(companion.systemInstruction.parts[0].text,/zh-CN/)
+  assert.equal(standard.generationConfig.thinkingConfig,undefined)
   assert.equal(companion.generationConfig.enableAffectiveDialog,true)
   assert.deepEqual(companion.proactivity,{proactiveAudio:true})
   assert.throws(()=>forward(hello,{...env,profile:'arbitrary'},false))

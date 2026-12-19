@@ -22,13 +22,14 @@ export function forward(msg, env, configured) {
     const profile=env.profile??'standard'
     if(!['standard','deep','companion'].includes(profile)) throw Error('profile')
     const model=profile==='deep'?'gemini-3.8-live-extended-thinking':
-      profile==='companion'?'gemini-2.5-flash-native-audio-dialog':env.MODEL.replace(/^models\//,'')
+      profile==='companion'?'gemini-2.5-flash-native-audio-preview-12-2025':env.MODEL.replace(/^models\//,'')
     return {setup:{model:'models/'+model, generationConfig:{responseModalities:['AUDIO'],
+      ...(profile==='deep'?{thinkingConfig:{thinkingLevel:'MEDIUM'}}:{}),
       ...(profile==='companion'?{enableAffectiveDialog:true}:{}),
       speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName}}}},
       ...(profile==='companion'?{proactivity:{proactiveAudio:true}}:{}),
       ...(locale ? {systemInstruction:{parts:[{text:`The user's preferred spoken and written language is ${locale}. Respond in this language unless the user asks otherwise. Keep proper nouns and intentional code-switching intact.`}]}} : {}),
-      inputAudioTranscription:locale && env.ASR_HINTS!=='off' ? {languageCodes:[locale]} : {}, outputAudioTranscription:{}}}
+      inputAudioTranscription:locale && profile!=='companion' && env.ASR_HINTS!=='off' ? {languageCodes:[locale]} : {}, outputAudioTranscription:{}}}
   }
   const input=msg.realtimeInput
   if (!input || Object.keys(input).length !== 1) throw Error('input')
