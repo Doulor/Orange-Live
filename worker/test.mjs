@@ -1,3 +1,4 @@
+import './admin.test.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import gateway, { bridge, forward, provider, safeReply } from './index.mjs'
@@ -112,6 +113,31 @@ test('early setup starts at the edge, validates presets and keeps streaming thro
   const frame={realtimeInput:{audio:{mimeType:'audio/pcm;rate=16000',data:'AQI='}}}
   phone.receive(frame);ai.receive({serverContent:{turnComplete:true}});phone.receive(frame)
   assert.deepEqual(ai.sent,[initial,frame,frame]);assert.deepEqual(ai.codes,[])
+})
+test('only explicit server profiles enable companion flags, including early setup',async()=>{
+  const {earlySetup}=await import('./index.mjs')
+  const make=mode=>earlySetup(new Headers({'X-Orange-Voice':'Kore','X-Orange-Language':'zh-CN'}),{...env,profile:mode}).setup
+  const standard=make('standard'),deep=make('deep'),companion=make('companion')
+  assert.equal(standard.model,'models/custom-id');assert.match(deep.model,/^models\/gemini-3\.8-live/)
+  for(const frame of [standard,deep]){
+    assert.equal(frame.generationConfig.enableAffectiveDialog,undefined);assert.equal(frame.proactivity,undefined)
+  }
+  assert.match(companion.model,/^models\/gemini-2\.5-flash-native-audio/)
+  assert.equal(companion.generationConfig.enableAffectiveDialog,true)
+  assert.deepEqual(companion.proactivity,{proactiveAudio:true})
+  assert.throws(()=>forward(hello,{...env,profile:'arbitrary'},false))
+  const altered=structuredClone(hello);altered.setup.generationConfig.enableAffectiveDialog=true
+  assert.deepEqual(forward(altered,env,false),forward(hello,env,false))
+})
+test('the temporary session cap comes from the connection snapshot; full connections have no deadline',()=>{
+  const original=globalThis.setTimeout;let delay,fire
+  try {
+    globalThis.setTimeout=(fn,ms)=>{fire=fn;delay=ms;return 0}
+    const full=new LocalSocket(),phone=new LocalSocket(),ai=new LocalSocket()
+    bridge(full,new LocalSocket())({...env,SESSION_CAP_MIN:1});assert.equal(delay,undefined)
+    const cfg={...env,SESSION_CAP_MIN:2};bridge(phone,ai,true)(cfg);cfg.SESSION_CAP_MIN=9
+    assert.equal(delay,120000);fire();assert.deepEqual(phone.codes,[1000]);assert.deepEqual(ai.codes,[1000]);assert.deepEqual(full.codes,[])
+  }finally{globalThis.setTimeout=original}
 })
 test('reject pre-setup audio and stop forwarding on either socket',()=>{
   const phone=new LocalSocket(), ai=new LocalSocket()

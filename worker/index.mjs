@@ -1,5 +1,6 @@
 // Personal gateway for Gemini Live-compatible providers. Never log requests or frames.
-const json = (body, status = 200) => Response.json(body, {status, headers:{'Cache-Control':'no-store'}})
+import {json, snapshot, manage, throttle, matches} from './runtime.mjs'
+import {adminPage} from './admin.mjs'
 const voices = env => [...new Set(env.VOICES.split(',').map(s => s.trim()).filter(Boolean))]
 export function provider(env) {
   const url = new URL(env.UPSTREAM_URL)
@@ -18,8 +19,14 @@ export function forward(msg, env, configured) {
     const locales=['zh-CN','zh-TW','en-US','ja-JP','ko-KR','es-ES','fr-FR','de-DE','pt-BR','it-IT','ru-RU']
     if(hints!==undefined && (!Array.isArray(hints)||hints.length!==1||!locales.includes(hints[0]))) throw Error('language')
     const locale=hints?.[0]
-    return {setup:{model:env.MODEL.startsWith('models/')?env.MODEL:'models/'+env.MODEL, generationConfig:{responseModalities:['AUDIO'],
+    const profile=env.profile??'standard'
+    if(!['standard','deep','companion'].includes(profile)) throw Error('profile')
+    const model=profile==='deep'?'gemini-3.8-live-extended-thinking':
+      profile==='companion'?'gemini-2.5-flash-native-audio-dialog':env.MODEL.replace(/^models\//,'')
+    return {setup:{model:'models/'+model, generationConfig:{responseModalities:['AUDIO'],
+      ...(profile==='companion'?{enableAffectiveDialog:true}:{}),
       speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName}}}},
+      ...(profile==='companion'?{proactivity:{proactiveAudio:true}}:{}),
       ...(locale ? {systemInstruction:{parts:[{text:`The user's preferred spoken and written language is ${locale}. Respond in this language unless the user asks otherwise. Keep proper nouns and intentional code-switching intact.`}]}} : {}),
       inputAudioTranscription:locale && env.ASR_HINTS!=='off' ? {languageCodes:[locale]} : {}, outputAudioTranscription:{}}}
   }
@@ -41,24 +48,26 @@ export function safeReply(raw) {
 }
 
 // Public installations receive a short admission ticket, never a reusable Worker or provider secret.
-const ttl = 300
 const utf8 = new TextEncoder()
 const ticketKey = env => crypto.subtle.importKey('raw',utf8.encode(env.APP_TOKEN),
   {name:'HMAC',hash:'SHA-256'},false,['sign','verify'])
 const scope = (req,id) => utf8.encode(['orange-live-admission/v1',new URL(req.url).origin,
   req.headers.get('CF-Connecting-IP'),id].join('\n'))
 async function ticket(req,env) {
-  const id=`v1.${Math.floor(Date.now()/1000)+ttl}.${crypto.randomUUID()}`
+  const id=`v1.${Math.floor(Date.now()/1000)+env.TICKET_TTL}.${crypto.randomUUID()}`
   const mac=await crypto.subtle.sign('HMAC',await ticketKey(env),scope(req,id))
   return `${id}.${btoa(String.fromCharCode(...new Uint8Array(mac)))}`
 }
 async function authorized(req,env,token) {
   const m=/^(v1\.(\d{10})\.[0-9a-f-]{36})\.([a-zA-Z0-9+/]{43}=)$/.exec(token)
   const now=Math.floor(Date.now()/1000)
-  if(!m || +m[2]<=now || +m[2]>now+ttl) return false
-  return crypto.subtle.verify('HMAC',await ticketKey(env),Uint8Array.from(atob(m[3]),c=>c.charCodeAt(0)),scope(req,m[1]))
+  if(!m || +m[2]<=now || +m[2]>now+900) return false
+  const mac=atob(m[3])
+  return btoa(mac)===m[3] && crypto.subtle.verify('HMAC',await ticketKey(env),Uint8Array.from(mac,c=>c.charCodeAt(0)),scope(req,m[1]))
 }
 async function quota(req,env,route) {
+  if(env.CONFIG_KV) return throttle(req,route,env.RATE_LIMIT_PER_MIN)
+  // Backward compatibility only for deployments without runtime storage.
   const ip=req.headers.get('CF-Connecting-IP')
   if(!ip || !env.ACCESS_LIMIT) return json({error:'Quota unavailable'},503)
   try {
@@ -93,7 +102,8 @@ export function bridge(client, upstream, timed=false) {
     client.addEventListener('message', ({data})=>{
       if (closed) return
       try {
-        if (typeof data !== 'string' || data.length>65536) return close(1009)
+        if (typeof data !== 'string') return close(1008)
+        if (utf8.encode(data).length>65536) return close(1009)
         const frame=forward(JSON.parse(data),env,configured)
         upstream.send(JSON.stringify(frame)); configured=true
       } catch { close(1008) }
@@ -105,25 +115,61 @@ export function bridge(client, upstream, timed=false) {
     })
     client.accept(); upstream.accept()
     if(initial) {configured=true;upstream.send(JSON.stringify(initial))}
-    if(timed) timer=setTimeout(()=>close(1000),15*60*1000)
+    if(timed) timer=setTimeout(()=>close(1000),(env.SESSION_CAP_MIN??15)*60*1000)
   }
 }
 
+async function probe(env){
+  const start=Date.now(),controller=new AbortController()
+  let ws,timer
+  const finish=(ok)=>({ok,setupComplete:ok,elapsedMs:Date.now()-start,...(ok?{}:{error:'上游未完成初始化'})})
+  try {
+    if(!env.UPSTREAM_KEY)return finish(false)
+    const timeout=new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false)},8000)})
+    const connect=(async()=>{
+      const response=await fetch(provider(env),{headers:{Upgrade:'websocket'},redirect:'manual',signal:controller.signal})
+      ws=response.webSocket
+      if(!ws)return false
+      if(controller.signal.aborted){ws.accept();ws.close(1000);return false}
+      return new Promise(resolve=>{
+        ws.addEventListener('error',()=>resolve(false))
+        ws.addEventListener('close',()=>resolve(false))
+        ws.addEventListener('message',({data})=>{
+          try {
+            const o=JSON.parse(typeof data==='string'?data:new TextDecoder().decode(data))
+            if(o.error)resolve(false)
+            else if(o.setupComplete || o.setup_complete)resolve(true)
+          }catch{resolve(false)}
+        })
+        ws.accept()
+        ws.send(JSON.stringify(earlySetup(new Headers({'X-Orange-Voice':voices(env)[0],'X-Orange-Language':'zh-CN'}),env)))
+      })
+    })()
+    return finish(await Promise.race([connect,timeout]))
+  }catch{return finish(false)}finally{clearTimeout(timer);try{ws?.close(1000)}catch{}}
+}
+
 export default {
-  async fetch(req, env) {
+  async fetch(req, bindings) {
+    const path=new URL(req.url).pathname
+    if(path==='/admin' && req.method==='GET') return adminPage()
+    if(!['/session','/config','/live'].includes(path) && !path.startsWith('/admin/'))return json({error:'Not found'},404)
+    let state
+    try {state=await snapshot(bindings)} catch{return json({error:'Not configured'},503)}
+    if(path.startsWith('/admin/'))return manage(req,state,probe)
+    const {env}=state
     if (!env.APP_TOKEN || !env.UPSTREAM_KEY || !env.MODEL || !env.UPSTREAM_URL || !env.VOICES || !voices(env).length)
       return json({error:'Not configured'},503)
-    const path=new URL(req.url).pathname
     const config={model:env.MODEL,voices:voices(env)}
     if(path==='/session') {
       if(req.method!=='POST') return json({error:'Method'},405)
       if(env.AUTO_ACCESS!=='on') return json({error:'Access disabled'},403)
       const denied=await quota(req,env,'issue')
       if(denied) return denied
-      return json({...config,access:await ticket(req,env),expiresIn:ttl})
+      return json({...config,access:await ticket(req,env),expiresIn:env.TICKET_TTL})
     }
     const header=req.headers.get('Authorization') || ''
-    const temporary=header!=='Bearer '+env.APP_TOKEN
+    const temporary=!header.startsWith('Bearer ') || !await matches(header.slice(7),env.APP_TOKEN)
     if(temporary) {
       if(env.AUTO_ACCESS!=='on' || path!=='/live' || !header.startsWith('Bearer ') || !await authorized(req,env,header.slice(7)))
         return json({error:'Unauthorized'},401)
@@ -133,6 +179,9 @@ export default {
     if (req.method!=='GET') return json({error:'Method'},405)
     if(path==='/config') return json(config)
     if(path!=='/live') return json({error:'Not found'},404)
+    const profile=req.headers.get('X-Orange-Mode')??'standard'
+    if(!['standard','deep','companion'].includes(profile))return json({error:'Unsupported mode'},400)
+    env.profile=profile
     if(req.headers.get('Upgrade')?.toLowerCase()!=='websocket') return json({error:'WebSocket required'},426)
     try {
       const response=await fetch(provider(env),{headers:{Upgrade:'websocket'},redirect:'manual'})
@@ -140,7 +189,9 @@ export default {
       const [phone,client]=Object.values(new WebSocketPair())
       const initial=earlySetup(req.headers,env)
       bridge(client,response.webSocket,temporary)(env,initial)
-      return new Response(null,{status:101,webSocket:phone,headers:initial?{'X-Orange-Setup':'1'}:{}})
+      const headers=initial?{'X-Orange-Setup':'1'}:{}
+      if(profile!=='standard')headers['X-Orange-Mode']=profile
+      return new Response(null,{status:101,webSocket:phone,headers})
     } catch {return json({error:'Connection failed'},502)}
   }
 }
