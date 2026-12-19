@@ -134,28 +134,6 @@ test('only explicit server profiles enable companion flags, including early setu
   const altered=structuredClone(hello);altered.setup.generationConfig.enableAffectiveDialog=true
   assert.deepEqual(forward(altered,env,false),forward(hello,env,false))
 })
-test('companion setup failures expose only a bounded close category, never upstream text',()=>{
-  const diagnostic=(profile,ready,code,reason)=>{
-    const phone=new LocalSocket(), ai=new LocalSocket(), close=[]
-    phone.close=(code,reason='')=>close.push({code,reason})
-    bridge(phone,ai)({...env,profile});phone.receive(hello)
-    if(ready)ai.receive({setupComplete:{}})
-    ai.dispatchEvent(Object.assign(new Event('close'),{code,reason:reason+' '+env.UPSTREAM_KEY}))
-    ai.dispatchEvent(new Event('error'))
-    assert.equal(close.length,1);assert.deepEqual(ai.codes,[code===1000?1000:1011])
-    return close[0]
-  }
-  for(const [code,message,category] of [
-    [1008,'Requested model is not supported for bidirectional generation','model'],
-    [1007,'Invalid JSON payload: Unknown name enableAffectiveDialog','affective'],
-    [1007,'unsupported field proactivity.proactiveAudio','proactivity'],
-    [1008,'PERMISSION_DENIED','access'],[1013,'RESOURCE_EXHAUSTED','capacity'],
-    [1007,'INVALID_ARGUMENT','parameters'],[1008,'','policy'],[1006,'','transport'],[1011,'','unavailable']
-  ]) assert.deepEqual(diagnostic('companion',false,code,message),{code:1011,reason:'setup:'+category})
-  for(const profile of ['standard','deep'])assert.deepEqual(diagnostic(profile,false,1008,'policy'),{code:1011,reason:''})
-  assert.deepEqual(diagnostic('companion',true,1007,'invalid'),{code:1011,reason:''})
-  assert.deepEqual(diagnostic('companion',false,1000,'normal'),{code:1000,reason:''})
-})
 test('the temporary session cap comes from the connection snapshot; full connections have no deadline',()=>{
   const original=globalThis.setTimeout;let delay,fire
   try {

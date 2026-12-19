@@ -105,40 +105,20 @@ export function earlySetup(headers,env) {
   } catch {return null}
 }
 
-// Only return constants: a provider's reason may contain credentials or user content.
-function setupCategory(event) {
-  const reason=typeof event.reason==='string'?event.reason.slice(0,256):''
-  if(/enable[_ ]?affective[_ ]?dialog/i.test(reason)) return 'setup:affective'
-  if(/proactivity|proactive[_ ]?audio/i.test(reason)) return 'setup:proactivity'
-  if(/permission[_ ]denied|unauthenticated|forbidden|access denied/i.test(reason)) return 'setup:access'
-  if(/resource[_ ]exhausted|quota|rate limit/i.test(reason) || event.code===1013) return 'setup:capacity'
-  if(/model.{0,90}(?:not found|not supported|unknown|not available|does not exist)|unknown model/i.test(reason)) return 'setup:model'
-  if(/invalid[_ ]argument|invalid json|unknown field/i.test(reason) || event.code===1007) return 'setup:parameters'
-  if(event.code===1008) return 'setup:policy'
-  if(event.code===1006 || event.type==='error') return 'setup:transport'
-  return 'setup:unavailable'
-}
-
 export function bridge(client, upstream, timed=false) {
-  let configured=false, closed=false, timer, ready=false, companion=false
-  const close = (code=1000,reason='') => {
+  let configured=false, closed=false, timer
+  const close = (code=1000) => {
     if (closed) return
     closed=true
     if(timer) clearTimeout(timer)
-    try { client.close(code,reason) } catch {}
-    try { upstream.close(code) } catch {}
+    for (const s of [client, upstream]) { try { s.close(code) } catch {} }
   }
-  const upstreamEnded=event=>{
-    if(event.code===1000) return close(1000)
-    close(1011,companion && configured && !ready ? setupCategory(event) : '')
+  for (const s of [client, upstream]) {
+    s.addEventListener('close', e=>close(e.code===1000 ? 1000 : 1011))
+    s.addEventListener('error', ()=>close(1011))
   }
-  upstream.addEventListener('close',upstreamEnded)
-  upstream.addEventListener('error',upstreamEnded)
-  client.addEventListener('close',e=>close(e.code===1000 ? 1000 : 1011))
-  client.addEventListener('error',()=>close(1011))
   return (env,initial=null) => {
-    companion=env.profile==='companion'
-    let firstInput=true
+    let ready=false, firstInput=true
     const markReady=()=>{ready=true}
     client.addEventListener('message', ({data})=>{
       if (closed) return
