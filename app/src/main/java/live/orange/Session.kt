@@ -127,6 +127,12 @@ class Session(app:Application) : AndroidViewModel(app) {
     val local get()=enabled("preview")
     var config by mutableStateOf(runCatching {parseConfig(prefs.getString("config",null).orEmpty())}.getOrNull()); private set
     var voice by mutableStateOf(prefs.getString("voice","Kore").orEmpty()); private set
+    var favoriteVoices by mutableStateOf(prefs.getStringSet("favoriteVoices",emptySet()).orEmpty().toSet()); private set
+    fun toggleFavoriteVoice(name:String) {
+        if(name !in (config?.voices ?: sampleVoices)) return
+        favoriteVoices=if(name in favoriteVoices) favoriteVoices-name else favoriteVoices+name
+        prefs.edit().putStringSet("favoriteVoices",favoriteVoices).apply()
+    }
     fun selectVoice(name:String) { if(voice!=name) { stop();voice=name;prefs.edit().putString("voice",name).apply() } }
     var notice by mutableStateOf("")
     var online by mutableStateOf(false); private set

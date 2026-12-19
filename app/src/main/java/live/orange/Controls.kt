@@ -104,6 +104,8 @@ class Feedback(private val view:View,val s:Session) {
 enum class G(val path:String) {
     MicOff("M3 3l18 18 M9 5a3 3 0 0 1 6 0v6 M9 9v2a3 3 0 0 0 4.6 2.5 M5 10v1a7 7 0 0 0 11.9 5 M19 10v1q0 1-.5 2 M12 18v4 M9 22h6"),
     Retry("M4 5v6h6 M4.4 11a8 8 0 1 1 2 6.5"),
+    Heart("M12 20.5 4.4 13C-2.1 6.2 6.2-.8 12 5.9 17.8-.8 26.1 6.2 19.6 13Z"),
+    HeartFilled(Heart.path),
     Play("M7 4.8q0-1.2 1.1-.5L20 11.5q.9.5 0 1L8.1 19.7q-1.1.7-1.1-.5Z"),
     Expand("M9 4H5Q4 4 4 5V9 M15 4H19Q20 4 20 5V9 M4 15V19Q4 20 5 20H9 M15 20H19Q20 20 20 19V15"),
     Hang("M2 13Q3 8 12 8Q21 8 22 13L21 16Q20.5 17 19 16L16 14.5V12Q12 10.5 8 12V14.5L5 16Q3.5 17 3 16Z"),
@@ -135,7 +137,7 @@ enum class G(val path:String) {
     val path=remember(g){ androidx.core.graphics.PathParser.createPathFromPathData(g.path)!!.asComposePath() }
     Canvas(Modifier.size(dp.dp)) {
         scale(size.width/24f,size.height/24f,pivot=Offset.Zero) {
-            if(g==G.Stop || g==G.Play) drawPath(path,color) else drawPath(path,color,style=Stroke(1.72f,cap=StrokeCap.Round,join=StrokeJoin.Round))
+            if(g==G.Stop || g==G.Play || g==G.HeartFilled) drawPath(path,color) else drawPath(path,color,style=Stroke(1.72f,cap=StrokeCap.Round,join=StrokeJoin.Round))
         }
     }
 }

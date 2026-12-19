@@ -7,7 +7,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-internal val sampleVoices=listOf("Kore","Puck","Aoede","Charon","Fenrir","Zephyr")
+internal val sampleStyles = linkedMapOf(
+    "Kore" to "Firm and clear", "Puck" to "Upbeat", "Aoede" to "Breezy",
+    "Charon" to "Measured", "Fenrir" to "Animated", "Zephyr" to "Bright"
+)
+internal val sampleVoices = sampleStyles.keys.toList()
 
 /** One local file at a time. No microphone, network or Live credentials are needed. */
 internal class VoicePreview(private val assets:AssetManager) {

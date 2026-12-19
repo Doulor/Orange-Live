@@ -197,29 +197,39 @@ enum class Page(val title:String) {
         lifecycle.addObserver(observer)
         onDispose {lifecycle.removeObserver(observer);preview.stop()}
     }
-    val names=s.config?.voices ?: sampleVoices
-    if(names.any {it in sampleVoices}) Caption(s.t("Voice samples"))
+    val names=(s.config?.voices ?: sampleVoices).distinct()
+    val favorites=s.favoriteVoices
+    val hasSamples=names.any {it in sampleVoices}
+    if(hasSamples) Caption(s.t("Voice samples"))
     if(preview.unavailable) Caption(s.t("Audio unavailable"))
-    names.forEach { name ->
+    names.sortedByDescending {it in favorites}.forEach { name -> key(name) {
         val current=s.voice==name
         val playing=preview.active==name
+        val favorite=name in favorites
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(if(current) Orange.copy(.12f) else Fog),verticalAlignment=Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).heightIn(min=54.dp).semantics {selected=current}.press(name,visible){
+            Row(Modifier.weight(1f).heightIn(min=60.dp).semantics {selected=current}.press(name,visible){
                 s.selectVoice(name);preview.play(name)
-            }.padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically) {
+            }.padding(start=15.dp,end=6.dp,top=7.dp,bottom=7.dp),verticalAlignment=Alignment.CenterVertically) {
                 IconLine(if(current) G.Check else G.Bars,if(current) Orange else Soft,19)
                 Spacer(Modifier.width(13.dp))
-                Text(name,color=Paper,fontSize=16.sp,fontWeight=if(current) FontWeight.SemiBold else FontWeight.Normal,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f)) {
+                    Text(name,color=Paper,fontSize=16.sp,lineHeight=21.sp,fontWeight=if(current) FontWeight.SemiBold else FontWeight.Normal,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    sampleStyles[name]?.let { Text(s.t(it),color=Soft,fontSize=13.sp,lineHeight=18.sp) }
+                }
             }
-            if(name in sampleVoices && visible) {
-                Round(if(playing) G.Stop else G.Play,"${s.t(if(playing) "Stop playback" else "Preview voice")} $name",
-                    Modifier.padding(end=6.dp),fill=if(playing) Orange else Color.Transparent,tint=if(playing) Ink else Warm) {
-                    if(playing) preview.stop() else preview.play(name)
+            if(visible) {
+                Round(if(favorite) G.HeartFilled else G.Heart,"${s.t(if(favorite) "Remove from favorites" else "Add to favorites")} $name",
+                    size=48,fill=Color.Transparent,tint=if(favorite) Orange else Soft) {s.toggleFavoriteVoice(name)}
+                if(name in sampleVoices) {
+                    Round(if(playing) G.Stop else G.Play,"${s.t(if(playing) "Stop playback" else "Preview voice")} $name",
+                        Modifier.padding(end=6.dp),size=48,fill=if(playing) Orange else Color.Transparent,tint=if(playing) Ink else Warm) {
+                        if(playing) preview.stop() else preview.play(name)
+                    }
                 }
             }
         }
-    }
-    if(names.any {it in sampleVoices}) Caption("Google Cloud · Chirp 3 HD · cmn-CN\n"+s.t("Reference samples"))
+    } }
+    if(hasSamples) Caption("Gemini 4 Live · ${s.t("Mandarin")}\n"+s.t("Offline samples · delivery varies by language and model."))
 }
 
 @Composable private fun Connection(s:Session,close:()->Unit,forget:()->Unit) {

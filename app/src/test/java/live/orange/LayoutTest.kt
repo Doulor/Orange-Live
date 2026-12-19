@@ -74,8 +74,33 @@ class LayoutTest {
             val sample=ui.activity.assets.open("voices/$name.wav").use {it.readBytes()}
             assertTrue(sample.size>96000 && String(sample,0,4)=="RIFF" && samples.add(sample.contentHashCode()))
         }
+        ui.onNodeWithContentDescription("收藏 Puck").performClick()
+        ui.mainClock.advanceTimeBy(450)
+        ui.onNodeWithContentDescription("取消收藏 Puck").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Kore").assertIsSelected()
+        ui.onNodeWithText("轻快活泼").assertIsDisplayed()
+        ui.onNodeWithText("Gemini 4 Live · 普通话", substring=true).assertIsDisplayed()
+        ui.onNodeWithText("Chirp", substring=true).assertDoesNotExist()
+        fun top(name:String) = ui.onNodeWithContentDescription(name).fetchSemanticsNode().boundsInRoot.top
+        assertTrue(top("Puck") < top("Kore"))
+        snapshot("voice-library")
+        // Session reads and writes the Application store. Robolectric can give the
+        // Activity a separate preference cache after another scenario has run.
+        val prefs=s.getApplication<android.app.Application>().getSharedPreferences("orange",0)
+        ui.runOnIdle {
+            assertTrue(s.voice=="Kore" && !s.active)
+            org.junit.Assert.assertEquals(setOf("Puck"),s.favoriteVoices)
+            org.junit.Assert.assertEquals(setOf("Puck"),prefs.getStringSet("favoriteVoices",null))
+        }
         ui.onNodeWithContentDescription("试听 Puck").performClick();ui.mainClock.advanceTimeBy(120)
         ui.runOnIdle {assertTrue(s.voice=="Kore" && !s.active)}
+        ui.onNodeWithContentDescription("取消收藏 Puck").performClick()
+        ui.mainClock.advanceTimeBy(450)
+        assertTrue(top("Puck") > top("Kore"))
+        ui.runOnIdle {
+            assertTrue(s.favoriteVoices.isEmpty())
+            org.junit.Assert.assertEquals(emptySet<String>(),prefs.getStringSet("favoriteVoices",null))
+        }
         ui.onNodeWithContentDescription("Aoede").performClick();ui.mainClock.advanceTimeBy(120)
         ui.runOnIdle {assertTrue(s.voice=="Aoede" && !s.active)}
     }
