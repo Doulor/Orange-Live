@@ -1,0 +1,32 @@
+# Orange Live Mandarin previews Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task, inline only. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Ship six comparable, offline Mandarin Live samples, recognizable voice style labels and local favorites, without changing the live protocol.
+
+**Architecture:** A maintainer-only capture command gets a public ticket and requests one fixed phrase per approved voice. A bounded single-turn reader verifies output before staging WAVs outside the APK source. Android keeps its existing MediaPlayer and server allowlist. No private recordings, admin writes or network work on preview.
+
+**Tech Stack:** Python 3.13, websockets 15, wave, Android Kotlin/Compose, Robolectric SDK 34.
+
+---
+
+### Task 1: Single-turn capture
+
+**Files:** create `tools/test_voice_samples.py`, `tools/voice_samples.py`. Reuse `tools/live_smoke.py` admission without changing its privacy guarantees.
+
+- [ ] Exercise successful split PCM, punctuation-normalized captions, interruptions, incomplete replies, invalid sample rate, silence, clipped and short PCM. Run `python -m unittest tools.test_voice_samples -v` before adding the reader. A missing reader must fail the contract.
+- [ ] Implement `async def receive(ws)` with one turn, ≤12 s, signed 24 kHz mono, `base64.b64decode(..., validate=True)`, reject unexpected content, compare the output caption against `你好呀，我是小橙。今天过得怎么样？慢慢说，我在听。` ignoring punctuation. Scale active RMS with one bounded multiplier and leave peak headroom. Write only fresh files in `.reference/voice08` after validation.
+- [ ] Repeat offline suite until green. Run `python -m tools.voice_samples Kore Puck Aoede Charon Fenrir Zephyr` once sequentially against the worker; skip existing captures. Stop on throttling. Verify all six staged files with `wave.open`, 1 channel, 2 bytes, 24000 Hz, distinct and non-silent. Only then copy to `app/src/main/assets/voices/` and document source in `README.md`.
+- [ ] Scan staged changes and commit `feat(voices): capture verified Mandarin Gemini Live previews`.
+
+### Task 2: On-device picker
+
+**Files:** modify `app/src/main/java/live/orange/{VoicePreview,Settings,Session,Language}.kt`, `app/src/test/java/live/orange/LayoutTest.kt`, `app/build.gradle`.
+
+- [ ] Extend `eachPresetHasItsOwnSampleAndSeparatePreviewControl` with `ui.onNodeWithContentDescription("收藏 Puck").performClick()` and `ui.onNodeWithContentDescription("取消收藏 Puck").assertExists()`. Assert voice remains Kore, local preference restored, preview alone leaves session offline. Run `./gradlew.bat :app:testDebugUnitTest --tests live.orange.LayoutTest.eachPresetHasItsOwnSampleAndSeparatePreviewControl --offline --max-workers 2` and confirm missing controls fail.
+- [ ] Keep `val names=s.config?.voices ?: sampleVoices`, show a localized style for known names, move favorites first without adding unknown entries. Use the existing preference store with default false, retain selection semantics, preview lifecycle and pressed feedback. Show Gemini 4 Live and zh-CN provenance, not Chirp. Increment versionCode to 8, versionName to 0.6.1.
+- [ ] Repeat targeted tests and inspect the `voices` layout screenshot. Run `./gradlew.bat :app:assembleDebug :app:testDebugUnitTest --rerun :app:lintDebug --offline --max-workers 2 --console=plain --no-build-cache`, Python gateway and sample suites, Worker and renderer checks. Confirm the APK stores uncompressed WAVs matching source and the build 7 signing certificate. Copy to a new `out/Orange-Live-0.6.1-build8-debug.apk`, record SHA-256 and never replace build 7. Review full scan and commit `feat(android): compare and favorite offline Live voices`.
+
+### Separate gates
+
+- [ ] Verify the current official replication requirements and the actual project access independently. No personal sample collection, model switches, configuration changes, or public clone IDs. Report a missing authenticated project separately from software behavior. Gemma quotas are neither a replication entitlement nor an evaluation of extraction accuracy.
