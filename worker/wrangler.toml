@@ -8,4 +8,11 @@ MODEL = "gemini-4-live"
 VOICES = "Kore,Puck,Aoede,Charon,Fenrir,Zephyr"
 # If the provider rejects inputAudioTranscription.languageCodes, set this to "off".
 # ASR_HINTS = "off"
+# Public admission: each installation receives a short-lived ticket, never the provider key.
+AUTO_ACCESS = "on"
 # APP_TOKEN and UPSTREAM_KEY belong in Worker Secrets, not in this file.
+
+[[ratelimits]]
+name = "ACCESS_LIMIT"
+namespace_id = "41004"
+simple = { limit = 8, period = 60 }

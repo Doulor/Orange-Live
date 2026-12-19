@@ -33,7 +33,26 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.*
 
+internal data class PetTint(val name:String,val body:Color,val ink:Color,val pearl:Color)
+internal val petTints=listOf(
+    PetTint("Apricot",Color(0xFFFFAC67),Color(0xFF60311B),Color(0xFFFFE7AB)),
+    PetTint("Rose",Color(0xFFFF9DB4),Color(0xFF5A2138),Color(0xFFFFDFCC)),
+    PetTint("Mint",Color(0xFF72D8BC),Color(0xFF12453F),Color(0xFFDDFFC7)),
+    PetTint("Sky",Color(0xFF83C6FF),Color(0xFF173963),Color(0xFFC7FCFF)),
+    PetTint("Lilac",Color(0xFFB9A0F6),Color(0xFF362653),Color(0xFFFFDFF6)),
+    PetTint("Lemon",Color(0xFFF6D364),Color(0xFF533713),Color(0xFFFFFFC8))
+)
 private class Face {
+    val motion=SpinMotion()
+    @Volatile var tint=petTints.first()
+    @Volatile var jumpAt=0L
+    @Volatile var combo=0
+    fun tap(now:Long){
+        combo=if(now-spin in 1L..900_000_000L) combo+1 else 1
+        motion.tap(now)
+        if(now-jumpAt>1_120_000_000L || jumpAt==0L) jumpAt=now
+        spin=now
+    }
     @Volatile var paused = false
     @Volatile var foreground = true
     @Volatile var tilt = false
@@ -47,8 +66,15 @@ private class Face {
     fun pose(result:OrbPose, now:Long, time:Float, level:Float, reduced:Boolean) {
         val seconds=((now-release)*1e-9f).coerceIn(0f,1f)
         val spring=if(dragging) 1f else if(seconds>=1f) 0f else exp(-6.8f*seconds)*cos(13f*seconds)
-        result.update(time,if(spin==0L) 10f else ((now-spin)*1e-9f).coerceAtLeast(0f),pullX*spring,pullY*spring,
+        result.update(time,if(jumpAt==0L) 10f else ((now-jumpAt)*1e-9f).coerceAtLeast(0f),pullX*spring,pullY*spring,
             dragging,tilt,talking,thinking,level,reduced)
+        if(!reduced) result.turn+=motion.angle(now)
+        if(!talking && !thinking && !dragging && combo>1 && now-spin in 0L..1_450_000_000L){
+            val happy=combo%2==0
+            result.expression=if(happy) Expression.Happy else Expression.Dizzy
+            result.smile=if(happy) 1f else 0f; result.dizzy=1f-result.smile
+            result.mouth=0f
+        }
     }
     @Volatile var x = 0f
     @Volatile var y = 0f
@@ -96,7 +122,10 @@ internal fun stageAxis(extent:Float, diameter:Float, center:Float):Float {
         }
         Pet(s,false,Modifier.offset {
             val pos=position();IntOffset((pos.x-d/2).roundToInt(),(pos.y-d/2).roundToInt())
-        }.size(diameter),paused,diameter,::move){tapped=tempo.value*24f}
+        }.size(diameter),paused,diameter,::move){
+            val t=tempo.value*24f
+            if((t-tapped+24f)%24f>1.12f) tapped=t
+        }
     }
 }
 
@@ -105,18 +134,23 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, diamete
         travel:((Offset?)->Unit)?=null,onSpin:()->Unit = {}) {
     val face=remember { Face() }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        val observer=LifecycleEventObserver { _,_ -> face.foreground=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
-        lifecycle.addObserver(observer)
-        onDispose { face.foreground=false; lifecycle.removeObserver(observer) }
-    }
-    face.paused=paused
     val feedback=LocalFeedback.current
+    DisposableEffect(lifecycle) {
+        val observer=LifecycleEventObserver { _,event ->
+            face.foreground=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            if(!face.foreground || event==Lifecycle.Event.ON_PAUSE) feedback.pet.stop()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { face.foreground=false; feedback.pet.stop(); lifecycle.removeObserver(observer) }
+    }
+    val tint=petTints[s.petColor]
+    face.tint=tint
+    face.paused=paused
     var fallback by remember { mutableStateOf(false) }
     val simple = fallback || lowPower(s) || s.enabled("reduced")
     face.tilt=s.listening; face.talking=s.speaking; face.thinking=s.connecting || s.waiting
     val onTap by rememberUpdatedState(onSpin)
-    val spin = { face.spin=System.nanoTime(); feedback.tap(); onTap() }
+    val spin = { face.tap(System.nanoTime()); feedback.pet.tap(); onTap() }
     val bounce=remember { Animatable(1f) }
     val reduced=s.enabled("reduced")
     val scope=rememberCoroutineScope()
@@ -133,13 +167,19 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, diamete
                 face.x=(down.position.x/w-.5f)*2; face.y=down.position.y/h-.6f
                 if(!reduced) scope.launch { bounce.animateTo(.94f,tween(75)) }
                 var tap=false
+                var dragged=false
                 try {
                     while(true) {
                         val p=awaitPointerEvent().changes.firstOrNull { it.id==down.id } ?: break
                         if(p.isConsumed) break
-                        if(!p.pressed) { tap=!face.dragging; p.consume(); break }
+                        if(!p.pressed) { tap=!dragged; p.consume(); break }
                         val delta=p.position-down.position
-                        if(!big && !reduced && (face.dragging || delta.getDistance()>viewConfiguration.touchSlop)) {
+                        if(!dragged && delta.getDistance()>viewConfiguration.touchSlop) {
+                            dragged=true
+                            if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) feedback.pet.start()
+                        }
+                        if(dragged && reduced) p.consume()
+                        if(!reduced && dragged) {
                             move?.invoke(if(face.dragging) p.positionChange() else delta)
                             face.pullX=(delta.x/(.23f*w)).coerceIn(-1f,1f)
                             face.pullY=(delta.y/(.23f*h)).coerceIn(-1f,1f)
@@ -149,6 +189,7 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, diamete
                         }
                     }
                 } finally {
+                    if(dragged) feedback.pet.stop()
                     if(face.dragging) { face.release=System.nanoTime(); face.dragging=false; move?.invoke(null) }
                     if(tap) spin()
                     if(!reduced) scope.launch { bounce.animateTo(1f,spring(.43f,480f)) }
@@ -163,20 +204,20 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, diamete
         },modifier=renderSize) else {
             val pose=remember { OrbPose() }
             val time=if(!paused) clock(s,24000) else remember { mutableFloatStateOf(0f) }
-            val colors=remember { listOf(Color(0xFFFFF1BB),Color(0xFFFFAC47),Color(0xFFFF691F),Color(0xFFFFC383)) }
+            val colors=remember(tint) { listOf(tint.pearl,lerp(tint.pearl,tint.body,.54f),tint.body,lerp(tint.body,Color.White,.44f)) }
             Canvas(renderSize.clipToBounds()) {
                 face.pose(pose,System.nanoTime(),time.value*24f,s.level(),reduced)
                 val r=if(big) min(size.width*.79f,size.height*.51f) else orbRadius(size.minDimension,pose.rx)
                 if(r<1f) return@Canvas
                 val c=if(big) Offset(size.width/2,min(size.height*.48f+r,size.height*.86f)) else center
                 scale(1f,if(big) 1f else pose.ry/pose.rx,c) {
-                    if(!big) drawCircle(Brush.radialGradient(listOf(Color(0x6AFF742E),Color.Transparent),c,1.6f*r),1.6f*r,c)
+                    if(!big) drawCircle(Brush.radialGradient(listOf(tint.body.copy(.50f),tint.body.copy(0f)),c,1.6f*r),1.6f*r,c)
                     drawCircle(Brush.radialGradient(colors,c-Offset(.16f*r,.18f*r),1.17f*r),r,c)
                     drawArc(Color.White.copy(.53f),211f,82f,false,c-Offset(.88f*r,.88f*r),Size(1.76f*r,1.76f*r),style=Stroke(.055f*r,cap=StrokeCap.Round))
                     rotate(pose.roll*57.296f,c) {
                         val visibility=(cos(pose.turn)*2f).coerceIn(0f,1f)
-                        val ink=Color.White.copy(visibility)
-                        val origin=c+Offset((pose.gazeX*.17f+sin(pose.turn)*.48f)*r,-pose.gazeY*.1f*r)
+                        val ink=tint.ink.copy(visibility)
+                        val origin=c+Offset((pose.gazeX*.17f+sin(pose.turn)*.62f)*r,-pose.gazeY*.1f*r-if(big) r*.085f else 0f)
                         val eyeH=.22f*r*pose.eyes
                         for(sign in -1..1 step 2) {
                             val at=origin+Offset(sign*.2f*r,-.23f*r)
@@ -190,6 +231,7 @@ fun Pet(s:Session, big:Boolean, modifier:Modifier, paused:Boolean=false, diamete
                             }
                         }
                         if(pose.mouth>0f) drawCircle(ink,r*(.02f+.05f*pose.mouth),origin)
+                        else if(pose.expression!=Expression.Dizzy) drawArc(ink,28f,124f,false,origin-Offset(.072f*r,.08f*r),Size(.144f*r,.105f*r),style=Stroke(.026f*r,cap=StrokeCap.Round))
                     }
                 }
             }
@@ -265,8 +307,8 @@ private class OrbGL(val face:Face,val big:Boolean,val level:()->Float):Choreogra
         glGetProgramiv(program,GL_LINK_STATUS,dimension,0); check(dimension[0]!=0){glGetProgramInfoLog(program)}
         glUseProgram(program); glEnableVertexAttribArray(0); glVertexAttribPointer(0,2,GL_FLOAT,false,0,quad)
         f("compactPet",if(big) 0f else 1f)
-        f("dpr",1f); f("eyes",1f); f("orbHue",-2.38f); f("orbColour",1.85f)
-        f("orbScale",1.1f); f("orbFlow",2.8f); f("orbDots",3f); f("orbWhite",.4f)
+        f("dpr",1f); f("eyes",1f); f("orbHue",-2.38f); f("orbColour",1.0f)
+        f("orbScale",1.1f); f("orbFlow",2.8f); f("orbDots",1.4f); f("orbWhite",.4f)
         f("orbGloss",1.1f); f("orbSharp",.7f); f("orbRim",3f); f("orbGlow",if(big)3f else 1.65f)
     }
     fun request() = Choreographer.getInstance().postFrameCallback(this)
@@ -281,14 +323,16 @@ private class OrbGL(val face:Face,val big:Boolean,val level:()->Float):Choreogra
         glViewport(0,0,w,h)
         val t=(now-start)*1e-9f
         val elapsed=((now-face.spin)*1e-9f).coerceAtLeast(0f)
-        val spin=(1f-elapsed/.94f).coerceIn(0f,1f)
         face.pose(pose,now,t,level(),false)
         val r=if(big) min(w*.79f,h*.51f)*(1f+.016f*sin(t*1.64f)) else orbRadius(min(w,h).toFloat(),pose.rx)
         glUniform2f(u("res"),w.toFloat(),h.toFloat()); f("radius",r); f("time",t)
         f("stretch",if(big) 1f else pose.ry/pose.rx)
         glUniform2f(u("center"),w*.5f,if(big) min(h*.48f+r,h*.86f) else h*.5f)
         tilt+=((if(big) 0f else pose.roll)-tilt)*.13f
-        val a=if(big) -6.283185f*spin*spin + .045f*sin(t*.89f) else pose.turn
+        val palette=face.tint
+        fun color(name:String,c:Color)=glUniform3f(u(name),c.red,c.green,c.blue)
+        color("petBody",palette.body);color("petInk",palette.ink);color("petPearl",palette.pearl)
+        val a=pose.turn
         val b=tilt+.023f*sin(t*1.3f)
         val ca=cos(a); val sa=sin(a); val cb=cos(b); val sb=sin(b)
         matrix[0]=ca*cb; matrix[1]=ca*sb; matrix[2]=sa
@@ -300,10 +344,10 @@ private class OrbGL(val face:Face,val big:Boolean,val level:()->Float):Choreogra
         dizzy+=(pose.dizzy-dizzy)*.27f
         mouth+=(pose.mouth-mouth)*.30f
         f("open",pose.eyes)
-        f("press",if(big) spin else mouth)
+        f("press",mouth)
         f("flood",if(elapsed<.86f) elapsed/.86f else 0f)
         glUniform2f(u("touchAt"),face.x,face.y)
-        glUniform2f(u("look"),pose.gazeX+spin*face.x,pose.gazeY-spin*face.y)
+        glUniform2f(u("look"),pose.gazeX,pose.gazeY+if(big) .82f else 0f)
         glUniform3f(u("mood"),smile,focus,dizzy)
         glDrawArrays(GL_TRIANGLE_STRIP,0,4)
         if(eglSwapBuffers(display,surface)) request()

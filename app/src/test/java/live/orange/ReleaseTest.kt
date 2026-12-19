@@ -57,6 +57,7 @@ class ReleaseTest {
             val lon=data.short/100f;val lat=data.short/100f
             val primary=data.short.toInt();val secondary=data.short.toInt()
             assertEquals(0,primary and secondary)
+            if(lon in -105f..-80f && lat in 33f..42f) assertEquals("US must not glow for Chinese",0,(primary or secondary) and 1)
             for(lang in languages) if(primary and lang.mask!=0 && kotlin.math.abs(lon-lang.lon)<3 && kotlin.math.abs(lat-lang.lat)<3) highlighted.add(lang.tag)
         }
         assertEquals(languages.map {it.tag}.toSet(),highlighted)

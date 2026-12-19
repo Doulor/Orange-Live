@@ -14,7 +14,7 @@ fun origin(value: String): String? {
 }
 
 data class Gateway(val model: String, val voices: List<String>)
-data class Line(val id: Long, val mine: Boolean, val text: String, val streaming:Boolean=false)
+data class Line(val id: Long, val mine: Boolean, val text: String, val streaming:Boolean=false,val source:String="")
 fun groups(lines: List<Line>): List<List<Line>> {
     val result = mutableListOf<MutableList<Line>>()
     for (line in lines) {

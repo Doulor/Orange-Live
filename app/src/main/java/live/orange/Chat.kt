@@ -33,10 +33,10 @@ import kotlin.math.*
 
 @Composable fun Chat(s:Session) {
     var page by remember { mutableStateOf<Page?>(null) }
-    val draft=s.outbox.draft
     var target by remember { mutableStateOf<Long?>(null) }
     var tools by remember { mutableStateOf(false) }
-    val scroll=rememberLazyListState()
+    val scroll=key(s.chatId){rememberLazyListState()}
+    LaunchedEffect(s.chatId){target=null;tools=false}
     val focus=LocalFocusManager.current
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -45,7 +45,7 @@ import kotlin.math.*
     val reduced=s.enabled("reduced")
     fun leaveChat() {
         tools=false;focus.clearFocus()
-        if(s.active || s.checking) s.stop()
+        s.stop()
     }
     fun drawer(open:Boolean) {
         if(open) leaveChat() else focus.clearFocus()
@@ -55,30 +55,42 @@ import kotlin.math.*
         leaveChat(); s.notice=""; page=next
         scope.launch { slide.snapTo(0f) }
     }
+    var requestCall by remember {mutableStateOf(false)}
     val permit=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if(granted && page==null && !revealed) s.beginMic()
+        if(granted && page==null && !revealed) s.beginMic(requestCall)
         else if(!granted) s.notice=s.t("Microphone permission required")
+    }
+    fun startVoice(call:Boolean) {
+        tools=false;focus.clearFocus()
+        requestCall=call
+        when {
+            s.live -> s.presentCall(call)
+            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED -> s.beginMic(call)
+            else -> permit.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
     val mic:()->Unit={
         tools=false;focus.clearFocus()
         when {
-            s.listening -> s.endMic()
+            s.live -> s.toggleMute()
             s.connecting -> s.stop()
             s.speaking -> s.interrupt()
-            !s.local && !s.paired -> go(Page.Pair)
-            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED -> s.beginMic()
-            else -> permit.launch(Manifest.permission.RECORD_AUDIO)
+            else -> startVoice(false)
         }
     }
     val send:()->Unit={
-        if(draft.isNotBlank() && !s.checking && !s.connecting) {
-            if(!s.paired && !s.local) go(Page.Pair)
-            else { tools=false; s.sendDraft();target=null }
+        if(s.outbox.draft.isNotBlank() && !s.checking && !s.connecting) {
+            tools=false;s.sendDraft();target=null
         }
     }
     BackHandler(page==null && (tools || revealed || s.active)) { when {tools->tools=false;revealed->drawer(false);else->s.stop()} }
     LaunchedEffect(s.notice,page) {
-        if(page==null && s.notice.isNotEmpty()) { delay(4400); s.notice="" }
+        if(page==null && !s.callFailed && s.notice.isNotEmpty()) { delay(4400); s.notice="" }
+    }
+    if(s.inCall) {
+        BackHandler {if(s.live) s.presentCall(false) else s.stop()}
+        CallScreen(s){startVoice(true)}
+        return
     }
     page?.let { current ->
         Menu(s,current) { page=it }
@@ -101,8 +113,11 @@ import kotlin.math.*
             translationX=slide.value*distance
             shape=RoundedCornerShape((slide.value*32).dp);clip=slide.value>0f
         }.background(Ink)) {
-            Conversation(s,hidden.fillMaxSize(),draft,{s.outbox.draft=it.take(8000);tools=false},send,mic,::go,{drawer(true)},
-                revealed,scroll,target,{target=null},tools,{tools=!tools;focus.clearFocus()})
+            // A different conversation can reuse message IDs, but not the editor, selection or delete animation.
+            key(s.chatId) {
+                Conversation(s,hidden.fillMaxSize(),{s.outbox.draft=it.take(8000);tools=false},send,mic,{startVoice(true)},::go,{drawer(true)},
+                    revealed,scroll,target,{target=null},tools,{tools=!tools;focus.clearFocus()})
+            }
             if(revealed) Box(Modifier.fillMaxSize().background(Color.Black.copy(.32f)).then(swipe)
                 .clickable {drawer(false)}.semantics {contentDescription=s.t("Close menu")})
         }
@@ -113,14 +128,17 @@ import kotlin.math.*
 @Composable private fun Modifier.material(s:Session,r:Int,field:Boolean=false):Modifier {
     if(s.enabled("lens")) return glass(s,r)
     val shape=RoundedCornerShape(r.dp)
-    val bg=SurfaceColor
-    val border=Paper.copy(if(LocalDark.current) .07f else .09f)
-    return (if(field) shadow(7.dp,shape,ambientColor=Color.Black.copy(.10f),spotColor=Color.Black.copy(.09f)) else this)
-        .clip(shape).background(bg).border(1.dp,border,shape)
+    val dark=LocalDark.current
+    val bg=if(field && dark) Color(0xFF28292D) else SurfaceColor
+    val edge=Brush.verticalGradient(listOf(if(dark) Color.White.copy(.18f) else Color.White,Paper.copy(if(dark) .07f else .045f),Paper.copy(.09f)))
+    val sheen=Brush.linearGradient(listOf(Color.Transparent,Color.White.copy(if(dark) .035f else .13f)))
+    val shade=if(dark) Color.Black.copy(.50f) else Color(0xFF603D29).copy(.16f)
+    return shadow(if(field) 11.dp else 3.dp,shape,ambientColor=shade,spotColor=shade)
+        .clip(shape).background(bg).background(sheen).border(1.dp,edge,shape)
 }
 
-@Composable private fun Conversation(s:Session,modifier:Modifier,draft:String,edit:(String)->Unit,
-    send:()->Unit,mic:()->Unit,go:(Page)->Unit,menu:()->Unit,paused:Boolean,
+@Composable private fun Conversation(s:Session,modifier:Modifier,edit:(String)->Unit,
+    send:()->Unit,mic:()->Unit,call:()->Unit,go:(Page)->Unit,menu:()->Unit,paused:Boolean,
     scroll:LazyListState,target:Long?,located:()->Unit,tools:Boolean,toggleTools:()->Unit) {
     val scene=if(s.enabled("lens")) rememberScene() else null
     val empty by remember {derivedStateOf {s.lines.isEmpty()}}
@@ -128,13 +146,14 @@ import kotlin.math.*
     val clipboard=LocalClipboardManager.current
     val t=s::t
     BoxWithConstraints(modifier.statusBarsPadding().navigationBarsPadding().imePadding()) {
+        val draft=s.outbox.draft
         val compact=maxHeight<440.dp
         val top=if(compact) 72.dp else 133.dp
-        val bottom=if(s.notice.isNotBlank() || tools) 150.dp else 94.dp
+        val bottom=if(s.live && s.liveDraft.isNotEmpty()) 218.dp else if(s.notice.isNotBlank() || tools) 150.dp else 94.dp
         val height=maxHeight
         Box(Modifier.fillMaxSize().then(if(scene==null) Modifier else Modifier.capture(scene)).background(Ink)) {
             if(empty) {
-                if(!compact) {
+                if(!compact && s.liveDraft.isBlank() && !s.live) {
                     Box(Modifier.fillMaxWidth().padding(horizontal=22.dp).offset(y=height*.615f),contentAlignment=Alignment.Center) {
                         AnimatedContent(s.prompt(),label="pet prompt") { key->
                             Text(t(key),color=Paper,fontWeight=FontWeight.Medium,fontSize=23.sp,letterSpacing=(-.45).sp,textAlign=TextAlign.Center)
@@ -156,12 +175,14 @@ import kotlin.math.*
                         Text(t("Local preview"),color=Warm,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                         Spacer(Modifier.width(4.dp));IconLine(G.Close,Warm,13)
                     }
-                    else if(!empty && (s.listening || s.waiting || s.connecting || s.speaking)) Text(t(s.prompt()),color=Soft,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    else if(!s.live && !empty && (s.waiting || s.connecting || s.speaking)) Text(t(s.prompt()),color=Soft,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
-                Row(Modifier.height(46.dp).material(s,23).press(t("Voice")){go(Page.Voice)}.padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.height(42.dp).material(s,21).press(t("Voice")){go(Page.Voice)}.padding(horizontal=11.dp),verticalAlignment=Alignment.CenterVertically) {
                     IconLine(G.Bars,Warm,17);Spacer(Modifier.width(7.dp))
                     Text(s.voice,Modifier.widthIn(max=70.dp),color=Paper,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.size(44.dp).material(s,22).press(t("Full-screen call"),s.live || !s.connecting,call),contentAlignment=Alignment.Center){IconLine(G.Expand,Paper,19)}
             }
             Column(Modifier.align(Alignment.BottomCenter).widthIn(max=680.dp).fillMaxWidth().padding(start=15.dp,end=15.dp,bottom=if(compact) 7.dp else 16.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                 if(s.notice.isNotEmpty()) Text(s.notice,Modifier.background(Ink.copy(.96f),CircleShape).padding(12.dp,7.dp),color=Warm,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -172,31 +193,40 @@ import kotlin.math.*
                             if(text.isBlank()) {s.notice=t("Clipboard is empty");toggleTools()} else edit(draft+text)
                         }
                         Tool(G.Globe,t("Language")){go(Page.Language)}
-                        Tool(G.Compose,t("New chat")) { if(s.lines.isNotEmpty()) go(Page.Clear) else {s.stop();edit("")} }
+                        Tool(G.Compose,t("New chat")) { s.newChat();toggleTools() }
+                    }
+                }
+                if(s.live) {
+                    if(s.liveDraft.isNotEmpty()) key(s.turnNumber) {
+                        CaptionStage(s,s.liveDraft,false,Modifier.padding(horizontal=6.dp,vertical=6.dp)
+                            .heightIn(max=if(compact) 75.dp else 136.dp).clip(RoundedCornerShape(20.dp)).background(Ink.copy(.97f)).padding(10.dp))
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Box(Modifier.fillMaxWidth().voiceBeam(s,!paused && (s.listening || s.speaking)).material(s,31,true).animateContentSize(spring(.9f,430f))) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                        if(s.listening || s.connecting) {
-                            Round(G.Close,t("Cancel"),fill=Color.Transparent){s.stop()}
-                            Column(Modifier.weight(1f).padding(horizontal=5.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                                if(s.connecting || s.local) Text(t(if(s.local) "Local preview" else s.prompt()),color=Soft,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                if(s.listening) Wave(s,Modifier.fillMaxWidth().height(39.dp))
+                Box(Modifier.fillMaxWidth().voiceBeam(s,!paused && (s.listening || s.speaking)).material(s,27,true).animateContentSize(spring(.9f,430f))) {
+                    if(s.listening || s.speaking) Wave(s,Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(if(s.listening) 51.dp else 15.dp))
+                    Row(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically) {
+                        if(s.live) {
+                            MuteButton(s,44)
+                            Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {
+                                Text(t(s.prompt()),Modifier.clip(CircleShape).background(Ink.copy(.85f)).padding(horizontal=10.dp,vertical=4.dp),color=Paper,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                             }
+                        } else if(s.connecting) {
+                            Round(G.Close,t("Cancel"),fill=Color.Transparent){s.stop()}
+                            Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {Text(t("Connecting…"),color=Paper,fontSize=13.sp)}
                         } else {
-                            Round(if(tools) G.Close else G.Plus,t("Tools"),fill=Color.Transparent,action=toggleTools)
-                            BasicTextField(draft,edit,Modifier.weight(1f).padding(horizontal=6.dp,vertical=6.dp),
+                            Round(if(tools) G.Close else G.Plus,t("Tools"),fill=Color.Transparent,tint=Soft,action=toggleTools)
+                            BasicTextField(draft,edit,Modifier.weight(1f).padding(horizontal=5.dp,vertical=6.dp),
                                 textStyle=TextStyle(color=Paper,fontSize=16.sp,lineHeight=22.sp),cursorBrush=SolidColor(Orange),maxLines=4,
                                 keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),keyboardActions=KeyboardActions(onSend={send();focus.clearFocus()}),
-                                decorationBox={inner->Box{if(draft.isEmpty()) Text(t("Message"),fontSize=16.sp,color=Soft);inner()}})
+                                decorationBox={inner->Box{if(draft.isEmpty()) Text(t("Message"),fontSize=15.sp,color=Soft);inner()}})
                         }
                         when {
-                            s.listening -> Round(G.Stop,t("Stop voice"),fill=Paper,tint=Ink,action=mic)
-                            s.connecting -> Spacer(Modifier.width(44.dp))
-                            draft.isNotBlank() -> Round(G.Up,t("Send"),fill=Orange,tint=if(LocalDark.current) Ink else Color.White,action=send)
-                            s.speaking -> Round(G.Stop,t("Stop playback"),fill=Paper,tint=Ink,action=mic)
-                            else -> Round(G.Mic,t("Start voice"),fill=Color.Transparent,tint=Paper,action=mic)
+                            s.live -> HangButton(s,44)
+                            s.connecting -> Spacer(Modifier.width(46.dp))
+                            draft.isNotBlank() -> AskButton(G.Up,t("Send"),send)
+                            s.speaking -> AskButton(G.Stop,t("Stop playback"),mic)
+                            else -> AskButton(G.Bars,t("Start voice"),mic)
                         }
                     }
                 }
@@ -210,9 +240,11 @@ import kotlin.math.*
         IconLine(icon,Warm,20);Spacer(Modifier.height(5.dp));Text(title,color=Paper,fontSize=13.sp,textAlign=TextAlign.Center)
     }
 }
-private fun Session.prompt()=when {
+internal fun Session.prompt()=when {
+    callFailed -> "Disconnected"
+    micMuted -> "Muted"
     speaking -> "Speaking"
-    connecting && listening -> "Recording · connecting"
+    connecting && listening -> "Speak now · connecting"
     connecting -> "Connecting…"
     waiting -> "Thinking…"
     listening -> "Listening"
@@ -220,9 +252,9 @@ private fun Session.prompt()=when {
 }
 
 @Composable private fun Messages(s:Session,state:LazyListState,top:Dp,bottom:Dp,target:Long?,located:()->Unit) {
-    val data by remember {derivedStateOf {groups(s.lines)}}
+    val data by remember(s.chatId) {derivedStateOf {groups(s.lines)}}
     var highlighted by remember {mutableStateOf<Long?>(null)}
-    LaunchedEffect(data.lastOrNull()?.lastOrNull()?.id) {
+    LaunchedEffect(s.chatId,data.lastOrNull()?.lastOrNull()?.id) {
         if(data.isNotEmpty() && target==null) {highlighted=null;state.animateScrollToItem(data.lastIndex)}
     }
     LaunchedEffect(target) {
@@ -279,31 +311,4 @@ private fun Session.prompt()=when {
             }
         }
     }
-}
-
-@Composable internal fun RevealText(text:String,live:Boolean,color:Color) {
-    if(!live){Text(text,color=color,fontSize=16.sp,lineHeight=24.sp);return}
-    val units=remember(text){glyphs(text)}
-    var visible by remember {mutableIntStateOf(0)}
-    val current by rememberUpdatedState(units.size)
-    LaunchedEffect(Unit){
-        snapshotFlow {current}.collect {
-            visible=min(visible,current)
-            while(visible<current) {
-                visible+=maxOf(1,(current-visible)/16)
-                delay(if(current-visible>8) 15 else 32)
-            }
-        }
-    }
-    val count=min(visible,units.size)
-    val tail by animateFloatAsState(if(count==units.size) 1f else 0f,tween(105),label="caption tail")
-    val display=buildAnnotatedString {
-        for(i in 0 until count){
-            if(i<count-2) append(units[i]) else {
-                val amount=(if(i==count-1) .53f else .83f)*(1-tail)+tail
-                withStyle(SpanStyle(color=color.copy(alpha=amount),baselineShift=androidx.compose.ui.text.style.BaselineShift(-.15f*(1-amount)))){append(units[i])}
-            }
-        }
-    }
-    Text(display,color=color,fontSize=16.sp,lineHeight=24.sp)
 }

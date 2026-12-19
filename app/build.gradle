@@ -9,10 +9,13 @@ android {
         applicationId 'live.orange'
         minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName '0.3.0'
+        versionCode 4
+        versionName '0.4.0'
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/orangeAssets'))
+    sourceSets.main.assets.srcDir(rootProject.file('.reference/asr04/assets'))
+    androidResources { noCompress += ['onnx','wav'] }
+    defaultConfig.ndk.abiFilters.addAll(['arm64-v8a','armeabi-v7a','x86_64'])
     buildFeatures { compose true; buildConfig true }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -32,7 +35,18 @@ android {
     kotlinOptions { jvmTarget = '17' }
 }
 
+def speechDir = rootProject.file('.reference/asr04')
+tasks.register('checkSpeechAssets') {
+    doLast {
+        ['sherpa.aar','assets/speech/encoder.int8.onnx','assets/speech/decoder.onnx','assets/speech/joiner.int8.onnx','assets/speech/tokens.txt'].each { name ->
+            if (!new File(speechDir,name).isFile()) throw new GradleException('Run python tools/prepare_speech.py first (missing '+name+')')
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'checkSpeechAssets' }
+
 dependencies {
+    implementation files(new File(speechDir,'sherpa.aar'))
     implementation 'androidx.activity:activity-compose:1.9.3'
     implementation 'androidx.compose.foundation:foundation:1.7.8'
     implementation 'androidx.compose.material3:material3:1.2.1'
@@ -67,8 +81,22 @@ tasks.register('orangeAssets') {
                 }
                 fragment = source.substring(0,source.indexOf('*/')+2) + '\n' + block('STAGE').replace('${NOISE}',block('NOISE'))
                 // Fade the outer glow into Compose rather than drawing an opaque rectangle.
-                fragment = fragment.replace('uniform vec2 res;', 'uniform vec2 res; uniform float stretch; uniform float compactPet;')
+                fragment = fragment.replace('uniform vec2 res;', 'uniform vec2 res; uniform float stretch; uniform float compactPet; uniform vec3 petBody, petInk, petPearl;')
                     .replace('vec2 q = (fc - center) / radius;', 'vec2 q = (fc - center) / vec2(radius, radius * stretch);')
+                // Keep the supplied moving surface, but never tint the face with its bright highlights.
+                fragment = fragment.replace('aura = nebula(p, rc, stir);', '''
+                    vec3 field = nebula(p,rc,stir);
+                    float tone = dot(field,vec3(0.30,0.56,0.14));
+                    aura = mix(petBody,petPearl,smoothstep(0.15,0.95,tone)*0.77);
+                    aura += (tone-0.48)*0.17;''')
+                    .replace('vec3 line = orbTone(mix(P_TEAL, P_GREEN, 0.4) * 0.92);','vec3 line = petInk;')
+                    .replace('ink = mix(ink, P_WHITE, smoothstep(-0.02, -0.07, d) * 0.7);','ink = petInk;')
+                    .replace('orbTone(mix(P_WHITE, P_GREEN, 0.1)), smoothstep(0.008, -0.008, md) * mouth);', '''petInk, smoothstep(0.008, -0.008, md) * mouth);
+                    float smileArc = abs(length(e - vec2(0.0,0.093))-0.072);
+                    float curve = (1.0-smoothstep(0.009,0.022,smileArc))*(1.0-smoothstep(0.045,0.061,e.y));
+                    aura = mix(aura,petInk,face*curve*(1.0-smoothstep(0.08,0.36,press))*(1.0-mood.z));''')
+                    .replace('bg = mix(bg, orbTone(mix(P_GREEN, P_TEAL, 0.5 + 0.5 * sin(atan(q.y, q.x) * 2.0 + time * 0.3))),','bg = mix(bg, petBody,')
+                    .replace('bg = mix(bg, ac, swell', 'bg = mix(bg, petPearl, swell')
                 fragment = fragment.replace('gl_FragColor = vec4(col + grain, 1.0);', '''
                 float alpha = body < 0.0 ? 1.0 : max(clamp(glowAmt,0.0,0.8), max(col.r, max(col.g,col.b)));
                 if (compactPet > 0.5) {
@@ -91,6 +119,16 @@ tasks.register('orangeAssets') {
             wav.putShort((short)(13700*a*(Math.sin(4938*t)+0.32*Math.sin(7950*t))))
         }
         new File(dir,'tap.wav').bytes=wav.array()
+        // A small pawl hits a gear tooth and settles against it 8 ms later.
+        def noise=new Random(774L)
+        wav.position(44)
+        for (int i=0;i<n;i++) {
+            double t=i/(double)rate, contact=t<0.008?t:t-0.008
+            double impact=Math.exp(-contact*510.0)*(t<0.008?1d:0.36d)
+            double attack=(noise.nextDouble()*2.0-1.0)*0.36d + 0.52d*Math.sin(contact*15300.0)+0.12d*Math.sin(contact*3340.0)
+            wav.putShort((short)(26000*impact*attack))
+        }
+        new File(dir,'detent.wav').bytes=wav.array()
     }
 }
 tasks.named('preBuild').configure { dependsOn 'orangeAssets' }

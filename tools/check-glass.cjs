@@ -24,7 +24,8 @@ const kit = require('../.reference/skia/node_modules/canvaskit-wasm');
     const bright=row.flatMap((val,i)=>i>=4&&val>160?[i]:[]);
     const center=bright.reduce((sum,i)=>sum+i,0)/bright.length;
     assert.ok(center<x && center>x-16,`stripe at ${x} projected to ${center}`);
-    assert.ok(row[120]<90); results.push(center);
+    assert.ok(row[120]<12, 'clear glass should preserve black');
+    assert.ok(Math.max(...row.slice(12,80))>=238, 'clear glass should preserve white'); results.push(center);
     fill.delete(); shader.delete(); img.delete(); scene.delete();
   }
   assert.ok(results[1]-results[0]>20,'sampled stripe should track and magnify the moving scene');
@@ -59,7 +60,7 @@ const kit = require('../.reference/skia/node_modules/canvaskit-wasm');
     paint.setShader(shader); board.drawRRect(sk.RRectXY(sk.XYWHRect(0,0,cw,ch),ch/2,ch/2),paint);
     paint.setShader(null); board.restore(); shader.delete(); scene.delete(); img.delete(); patch.delete();
     preview.flush(); const image=preview.makeImageSnapshot();
-    fs.mkdirSync('out',{recursive:true}); fs.writeFileSync('out/Orange-Live-0.3.0-lens.png',image.encodeToBytes());
+    fs.mkdirSync('out',{recursive:true}); fs.writeFileSync('out/Orange-Live-0.4.0-lens.png',image.encodeToBytes());
     image.delete(); preview.delete(); inset.delete(); underlay.delete(); card.delete();
   }
   lens.delete(); paint.delete(); surface.delete();

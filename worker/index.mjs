@@ -40,18 +40,56 @@ export function safeReply(raw) {
   return raw
 }
 
-export function bridge(client, upstream) {
-  let configured=false, closed=false
+// Public installations receive a short admission ticket, never a reusable Worker or provider secret.
+const ttl = 300
+const utf8 = new TextEncoder()
+const ticketKey = env => crypto.subtle.importKey('raw',utf8.encode(env.APP_TOKEN),
+  {name:'HMAC',hash:'SHA-256'},false,['sign','verify'])
+const scope = (req,id) => utf8.encode(['orange-live-admission/v1',new URL(req.url).origin,
+  req.headers.get('CF-Connecting-IP'),id].join('\n'))
+async function ticket(req,env) {
+  const id=`v1.${Math.floor(Date.now()/1000)+ttl}.${crypto.randomUUID()}`
+  const mac=await crypto.subtle.sign('HMAC',await ticketKey(env),scope(req,id))
+  return `${id}.${btoa(String.fromCharCode(...new Uint8Array(mac)))}`
+}
+async function authorized(req,env,token) {
+  const m=/^(v1\.(\d{10})\.[0-9a-f-]{36})\.([a-zA-Z0-9+/]{43}=)$/.exec(token)
+  const now=Math.floor(Date.now()/1000)
+  if(!m || +m[2]<=now || +m[2]>now+ttl) return false
+  return crypto.subtle.verify('HMAC',await ticketKey(env),Uint8Array.from(atob(m[3]),c=>c.charCodeAt(0)),scope(req,m[1]))
+}
+async function quota(req,env,route) {
+  const ip=req.headers.get('CF-Connecting-IP')
+  if(!ip || !env.ACCESS_LIMIT) return json({error:'Quota unavailable'},503)
+  try {
+    const result=await env.ACCESS_LIMIT.limit({key:`${route}:${ip}`})
+    return result.success ? null : json({error:'Try again later'},429)
+  } catch {return json({error:'Quota unavailable'},503)}
+}
+
+// Begin the trusted setup as soon as the upstream socket opens, overlapping the phone's 101 response.
+export function earlySetup(headers,env) {
+  const voiceName=headers.get('X-Orange-Voice'), locale=headers.get('X-Orange-Language')
+  if(!voiceName || !locale) return null
+  try {
+    return forward({setup:{generationConfig:{speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName}}}},
+      inputAudioTranscription:{languageCodes:[locale]}}},env,false)
+  } catch {return null}
+}
+
+export function bridge(client, upstream, timed=false) {
+  let configured=false, closed=false, timer
   const close = (code=1000) => {
     if (closed) return
     closed=true
+    if(timer) clearTimeout(timer)
     for (const s of [client, upstream]) { try { s.close(code) } catch {} }
   }
   for (const s of [client, upstream]) {
     s.addEventListener('close', e=>close(e.code===1000 ? 1000 : 1011))
     s.addEventListener('error', ()=>close(1011))
   }
-  return env => {
+  return (env,initial=null) => {
     client.addEventListener('message', ({data})=>{
       if (closed) return
       try {
@@ -66,6 +104,8 @@ export function bridge(client, upstream) {
       catch { close(1011) }
     })
     client.accept(); upstream.accept()
+    if(initial) {configured=true;upstream.send(JSON.stringify(initial))}
+    if(timed) timer=setTimeout(()=>close(1000),15*60*1000)
   }
 }
 
@@ -73,18 +113,34 @@ export default {
   async fetch(req, env) {
     if (!env.APP_TOKEN || !env.UPSTREAM_KEY || !env.MODEL || !env.UPSTREAM_URL || !env.VOICES || !voices(env).length)
       return json({error:'Not configured'},503)
-    if (req.headers.get('Authorization') !== 'Bearer '+env.APP_TOKEN) return json({error:'Unauthorized'},401)
-    if (req.method!=='GET') return json({error:'Method'},405)
     const path=new URL(req.url).pathname
-    if(path==='/config') return json({model:env.MODEL,voices:voices(env)})
+    const config={model:env.MODEL,voices:voices(env)}
+    if(path==='/session') {
+      if(req.method!=='POST') return json({error:'Method'},405)
+      if(env.AUTO_ACCESS!=='on') return json({error:'Access disabled'},403)
+      const denied=await quota(req,env,'issue')
+      if(denied) return denied
+      return json({...config,access:await ticket(req,env),expiresIn:ttl})
+    }
+    const header=req.headers.get('Authorization') || ''
+    const temporary=header!=='Bearer '+env.APP_TOKEN
+    if(temporary) {
+      if(env.AUTO_ACCESS!=='on' || path!=='/live' || !header.startsWith('Bearer ') || !await authorized(req,env,header.slice(7)))
+        return json({error:'Unauthorized'},401)
+      const denied=await quota(req,env,'live')
+      if(denied) return denied
+    }
+    if (req.method!=='GET') return json({error:'Method'},405)
+    if(path==='/config') return json(config)
     if(path!=='/live') return json({error:'Not found'},404)
     if(req.headers.get('Upgrade')?.toLowerCase()!=='websocket') return json({error:'WebSocket required'},426)
     try {
       const response=await fetch(provider(env),{headers:{Upgrade:'websocket'},redirect:'manual'})
       if(!response.webSocket) return json({error:'Provider unavailable'},502)
       const [phone,client]=Object.values(new WebSocketPair())
-      bridge(client,response.webSocket)(env)
-      return new Response(null,{status:101,webSocket:phone})
+      const initial=earlySetup(req.headers,env)
+      bridge(client,response.webSocket,temporary)(env,initial)
+      return new Response(null,{status:101,webSocket:phone,headers:initial?{'X-Orange-Setup':'1'}:{}})
     } catch {return json({error:'Connection failed'},502)}
   }
 }

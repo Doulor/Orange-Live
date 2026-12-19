@@ -70,11 +70,22 @@ class Session(app:Application) : AndroidViewModel(app) {
     private val main=Handler(Looper.getMainLooper())
     private val net=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(10,TimeUnit.SECONDS).readTimeout(15,TimeUnit.SECONDS).pingInterval(20,TimeUnit.SECONDS).build()
+    internal var admission:Admit=net::admit
+    internal var dial:(Request,WebSocketListener)->WebSocket=net::newWebSocket
+    internal var recorder:(Duplex,(ByteArray,Int)->Unit)->Unit={device,send->device.capture(send)}
+    private var ticket:Admission?=null
+    private var ticketSite=""
+    private var retried=false
     private val options=mutableStateMapOf<String,Boolean>()
     fun enabled(name:String)=options[name] ?: prefs.getBoolean(name,name !in listOf("lite","reduced","preview","lens"))
     fun set(name:String,value:Boolean) { options[name]=value; prefs.edit().putBoolean(name,value).apply() }
     var first by mutableStateOf(!prefs.getBoolean("entered",false)); private set
     fun enter() { first=false; prefs.edit().putBoolean("entered",true).apply() }
+    var petColor by mutableIntStateOf(prefs.getInt("petColor",0).coerceIn(petTints.indices));private set
+    fun choosePet(index:Int) {
+        petColor=index.coerceIn(petTints.indices)
+        prefs.edit().putInt("petColor",petColor).apply()
+    }
     var theme by mutableIntStateOf(prefs.getInt("theme",0).coerceIn(0,2)); private set
     fun chooseTheme(value:Int) { theme=value; prefs.edit().putInt("theme",value).apply() }
     private val selected=languages.find { it.tag==prefs.getString("language",null) }
@@ -90,7 +101,7 @@ class Session(app:Application) : AndroidViewModel(app) {
     private var token by mutableStateOf(if(savedOrigin==null) "" else Vault.open(prefs.getString("access",null).orEmpty()))
     val paired get()=token.isNotBlank()
     val local get()=enabled("preview")
-    var config by mutableStateOf(if(paired) runCatching {parseConfig(prefs.getString("config",null).orEmpty())}.getOrNull() else null); private set
+    var config by mutableStateOf(runCatching {parseConfig(prefs.getString("config",null).orEmpty())}.getOrNull()); private set
     var voice by mutableStateOf(prefs.getString("voice","Kore").orEmpty()); private set
     fun selectVoice(name:String) { if(voice!=name) { stop();voice=name;prefs.edit().putString("voice",name).apply() } }
     var notice by mutableStateOf("")
@@ -110,32 +121,92 @@ class Session(app:Application) : AndroidViewModel(app) {
     private var generation=0L
     private var mutedTurn=false
     internal val outbox=TextOutbox()
+    private val store=ConversationStore(app)
+    internal val history get()=store.summaries
+    var chatId by mutableStateOf(store.current); private set
+    private val source get()=if(local) "" else address
+    private var resumeContext=false
+    init { restore(chatId) }
+    private fun saveChat()=store.save(chatId,lines,outbox.draft)
+    private fun restore(id:String) {
+        val chat=store.read(id)
+        chatId=id;store.activate(id)
+        lines.clear();lines.addAll(chat.lines);outbox.draft=chat.draft
+        sequence=lines.maxOfOrNull {it.id} ?: 0L
+        notice=""
+    }
+    fun newChat() {
+        stop()
+        if(lines.isEmpty() && outbox.draft.isBlank()) {notice="";return}
+        restore(java.util.UUID.randomUUID().toString())
+    }
+    fun openChat(id:String) {
+        if(id==chatId || history.none {it.id==id}) return
+        stop();restore(id)
+    }
+    internal fun recentContext(destination:String=address):List<Line> {
+        if(local) return emptyList()
+        val turns=ArrayDeque<Line>()
+        var left=4800
+        for(row in lines.asReversed()) {
+            if(row.streaming) continue
+            if(row.source!=destination || turns.size==16 || row.text.length>left) break
+            turns.addFirst(row);left-=row.text.length
+        }
+        return turns.toList()
+    }
+    internal var speech:SpeechEngine=LocalSpeech(app)
+    private var subtitles:SpeechHandle?=null
+    @Volatile private var micEpoch=0L
+    @Volatile private var subtitleEpoch=0L
+    @Volatile private var skipLocal=false
+    var liveDraft by mutableStateOf("");private set
+    var inCall by mutableStateOf(false);private set
+    var callFailed by mutableStateOf(false);private set
+    var micMuted by mutableStateOf(false);private set
+    var callText by mutableStateOf("");private set
+    var callMine by mutableStateOf(true);private set
+    var turnNumber by mutableLongStateOf(0L);private set
+    val live get()=listening || micMuted
+    private var providerInput=""
+    private var answering=false
     private var gate:VoiceGate?=null
-    private var endAfterSetup=false
     private val replyTimeout=Runnable { if(waiting) fail(TIMEOUT) }
-    private val idle=Runnable { if(online && !listening && !speaking && !waiting) stop() }
-    val active get()=online || connecting || listening
+    private val idle=Runnable { if(online && !live && !speaking && !waiting) stop() }
+    val active get()=online || connecting || live || inCall
     fun meter():VoiceMeter?=audio?.let { if(speaking) it.output else if(listening) it.input else null }
     fun level()=meter()?.level ?: 0f
-    fun delete(ids:Set<Long>) {lines.removeAll {it.id in ids}}
-    fun clear() {stop();lines.clear();notice=""}
+    fun delete(ids:Set<Long>) {lines.removeAll {it.id in ids};saveChat()}
+    fun clear() {stop();lines.clear();outbox.draft="";saveChat();notice=""}
     fun disconnect() {
-        stop();token="";address=DEFAULT_SERVER;config=null;notice="";set("preview",false)
+        stop();ticket=null;token="";address=DEFAULT_SERVER;config=null;notice="";set("preview",false)
         prefs.edit().remove("access").remove("address").remove("config").apply()
     }
-    private fun scheduleIdle() {main.removeCallbacks(idle);if(online && !listening) main.postDelayed(idle,60000L)}
+    private fun scheduleIdle() {main.removeCallbacks(idle);if(online && !live) main.postDelayed(idle,60000L)}
     private fun awaitReply(value:Boolean) {
         main.removeCallbacks(replyTimeout);waiting=value
         if(value) main.postDelayed(replyTimeout,45000L) else scheduleIdle()
     }
     private fun deliver(g:Long,action:()->Unit) { main.post { if(g==generation) action() } }
-    private fun fail(key:String) {stop();notice=t(key)}
+    private fun fail(key:String) {
+        val stay=inCall
+        stop();notice=t(key)
+        if(stay) {inCall=true;callFailed=true}
+    }
+    private fun releaseMic() {
+        micEpoch++;subtitleEpoch++
+        gate?.close();gate=null
+        subtitles?.cancel();subtitles=null
+        audio?.mute();listening=false
+    }
     fun stop() {
-        generation++; request?.cancel();request=null
-        gate?.close();gate=null;endAfterSetup=false
+        generation++;request?.cancel();request=null
+        if(live && online) commitVoiceInput()
+        releaseMic();micMuted=false;inCall=false;callFailed=false
+        providerInput="";liveDraft="";callText="";callMine=true;answering=false;skipLocal=false
         audio?.close();audio=null;socket?.cancel();socket=null
-        connecting=false;online=false;listening=false;speaking=false;checking=false
-        awaitReply(false);mutedTurn=false;outbox.cancel();finishTurn()
+        connecting=false;online=false;speaking=false;checking=false
+        awaitReply(false);mutedTurn=false;outbox.cancel();resumeContext=false;finishTurn();saveChat()
     }
     private fun finishTurn() {
         if(myTurn==null && aiTurn==null) return
@@ -154,7 +225,7 @@ class Session(app:Application) : AndroidViewModel(app) {
         } else {
             val next=++sequence
             if(mine) myTurn=next else aiTurn=next
-            lines.add(Line(next,mine,text,streaming=true))
+            lines.add(Line(next,mine,text,streaming=true,source=source))
         }
     }
     private fun fetch(url:String,auth:String,ok:(Gateway,String)->Unit) {
@@ -170,7 +241,8 @@ class Session(app:Application) : AndroidViewModel(app) {
                     }}.getOrNull()
                     deliver(g) {
                         checking=false;request=null
-                        if(cfg==null) fail(if(response.code in listOf(401,403)) AUTH else FAILED)
+                        if(cfg==null && connecting && paired && response.code in listOf(401,403)) renewAccess()
+                        else if(cfg==null) fail(if(response.code in listOf(401,403)) AUTH else FAILED)
                         else ok(cfg.first,cfg.second)
                     }
                 }
@@ -188,6 +260,15 @@ class Session(app:Application) : AndroidViewModel(app) {
         val url=origin(raw) ?: run {notice=t("Use an HTTPS origin without a path");return}
         val auth=accessFor(address,url,token,access)
         stop();notice=""
+        if(auth.isBlank()) {
+            checking=true
+            requestAdmission(url) { pass ->
+                address=url;token="";set("preview",false)
+                prefs.edit().putString("address",url).remove("access").apply()
+                rememberConfig(pass.config);notice=t("Connected");success()
+            }
+            return
+        }
         fetch(url,auth) { cfg,_ ->
             val sealed=runCatching { Vault.seal(auth) }.getOrNull()
             if(sealed==null) {fail("Unable to save securely");return@fetch}
@@ -199,93 +280,204 @@ class Session(app:Application) : AndroidViewModel(app) {
     private fun devices():Duplex {
         val g=generation
         return audio ?: Duplex({deliver(g){fail("Audio unavailable")}},
-            {on -> deliver(g){speaking=on && !mutedTurn;if(!on) scheduleIdle()}}).also {audio=it}
+            {on -> deliver(g){
+                speaking=on && !mutedTurn
+                skipLocal=answering || speaking
+                if(!on) scheduleIdle()
+            }}).also {audio=it}
     }
     private fun openGate():Boolean {
         val ws=socket ?: return false
         val ok=gate?.ready { bytes,n -> ws.queueSize()<640000 && ws.send(audioFrame(bytes,n)) } ?: true
-        if(!ok) {fail(FAILED);return false}
-        if(endAfterSetup) finishInput()
-        return true
+        if(!ok) fail(FAILED)
+        return ok
     }
-    fun beginMic() {
-        if(checking || connecting || listening || (!local && !paired)) return
-        notice="";awaitReply(false);main.removeCallbacks(idle)
-        val g=generation
-        val queue=if(local) null else VoiceGate()
-        gate=queue;listening=true
-        if(online && !openGate()) return
-        devices().capture { bytes,n -> if(queue?.send(bytes,n)==false) deliver(g){ if(gate===queue) fail(TIMEOUT) } }
+    fun presentCall(expand:Boolean) {
+        if(live) inCall=expand
+    }
+    fun beginMic(fullScreen:Boolean=false) {
+        if(live) {presentCall(fullScreen);return}
+        if(checking || connecting || outbox.staged) return
+        notice="";callFailed=false;inCall=fullScreen;mutedTurn=false
+        awaitReply(false);main.removeCallbacks(idle)
+        // Begin the network operation first, but never wait for it to open the microphone.
         if(!local && !online) connect()
+        startCapture()
     }
-    private fun finishInput() {
-        gate?.close();gate=null;endAfterSetup=false
-        if(socket?.send(END_AUDIO)!=true) {fail(FAILED);return}
-        if(!speaking && aiTurn==null) awaitReply(true)
-        scheduleIdle()
+    private fun startCapture() {
+        val g=generation;val id=++micEpoch
+        micMuted=false;listening=true
+        val queue=if(local) null else VoiceGate()
+        gate=queue
+        if(online && !openGate()) return
+        val captioner=if(enabled("captions")) runCatching {
+            speech.start(language.tag) {text ->
+                val epoch=subtitleEpoch
+                deliver(g) {
+                    if(id==micEpoch && epoch==subtitleEpoch && listening && !skipLocal && providerInput.isEmpty() && text.isNotBlank()) showInput(text)
+                }
+            }
+        }.getOrNull() else null
+        subtitles=captioner
+        try {
+            recorder(devices()) {bytes,n ->
+                if(id==micEpoch) {
+                    // Live always wins. The second consumer can stall or disappear without owning the mic.
+                    if(queue?.send(bytes,n)==false) deliver(g){if(gate===queue) fail(TIMEOUT)}
+                    if(!skipLocal && captioner!=null) runCatching {captioner.push(bytes,n)}
+                }
+            }
+        } catch(_:Exception){fail("Audio unavailable")}
     }
-    fun endMic() {
+    fun toggleMute() {
+        if(micMuted) {startCapture();return}
         if(!listening) return
-        if(local) {stop();return}
-        listening=false;audio?.mute()
-        if(connecting) endAfterSetup=true else finishInput()
+        micMuted=true;releaseMic()
+        if(online && socket?.send(END_AUDIO)!=true) fail(FAILED)
+    }
+    private fun showInput(text:String) {
+        if(liveDraft.isBlank()) turnNumber++
+        liveDraft=text;callMine=true;callText=text
+    }
+    private fun commitVoiceInput() {
+        val text=providerInput.ifBlank {liveDraft}.trim()
+        if(text.isNotEmpty() && enabled("captions") && !local && myTurn==null) transcript(true,text)
+        liveDraft="";providerInput=""
+    }
+    private fun resetCaptionStream() {
+        subtitleEpoch++;subtitles?.reset()
     }
     fun interrupt() {
         awaitReply(false);mutedTurn=true;speaking=false;audio?.interrupt()
         if(!listening) stop()
     }
     fun sendDraft() {
-        if(outbox.draft.isBlank() || connecting || checking) return
+        if(outbox.draft.isBlank() || connecting || checking || live) return
         notice=""
-        if(!local && !paired) {notice=t("Pair device");return}
         if(speaking) stop()
         outbox.stage()
         if(local || online) flushText() else connect()
     }
     private fun flushText() {
         if(!outbox.staged) return
-        val text=outbox.flush { local || socket?.send(textFrame(it))==true }
+        val context=if(resumeContext) recentContext() else emptyList()
+        val text=outbox.flush { local || socket?.send(textFrame(withContextText(it,context)))==true }
         if(text==null) {fail(FAILED);return}
-        lines.add(Line(++sequence,true,text))
+        resumeContext=false
+        lines.add(Line(++sequence,true,text,source=source));saveChat()
         if(local) notice=t("Local only · no AI replies") else awaitReply(true)
     }
     internal fun accept(e:Event) {
-        if(e.ready && connecting) {online=true;connecting=false;if(!openGate()) return;flushText()}
-        if(e.done || e.interrupted || e.output.isNotEmpty() || e.audio.isNotEmpty()) awaitReply(false)
-        else if(e.input.isNotEmpty() && !listening && !mutedTurn) awaitReply(true)
-        if(e.interrupted) {audio?.interrupt();speaking=false;mutedTurn=false;finishTurn()}
-        if(enabled("captions")) {transcript(true,e.input);if(!mutedTurn && !e.interrupted) transcript(false,e.output)}
-        if(!mutedTurn && enabled("play")) e.audio.forEach { devices().enqueue(it) }
-        if(e.done) {finishTurn();mutedTurn=false}
+        if(e.ready && connecting) {
+            online=true;connecting=false
+            if(!openGate()) return
+            flushText()
+        }
+        val response=e.output.isNotEmpty() || e.audio.isNotEmpty()
+        if(e.done || e.interrupted || response) awaitReply(false)
+        else if(e.input.isNotEmpty() && !live && !mutedTurn) awaitReply(true)
+        if(e.interrupted) {
+            audio?.interrupt();speaking=false;mutedTurn=false;answering=false;skipLocal=false
+            if(live) {commitVoiceInput();resetCaptionStream();callMine=true;callText=""}
+            finishTurn();saveChat()
+        }
+        if(enabled("captions") && e.input.isNotEmpty()) {
+            if(!live) transcript(true,e.input)
+            else if(!answering) {
+                providerInput=mergeDelta(providerInput,e.input)
+                showInput(providerInput)
+            } else {
+                // Some providers send the final input transcript after the first audio packet.
+                providerInput=mergeDelta(providerInput,e.input)
+                val index=lines.indexOfFirst {it.id==myTurn}
+                if(index>=0) lines[index]=lines[index].copy(text=providerInput)
+                else {
+                    myTurn=++sequence
+                    val before=lines.indexOfFirst {it.id==aiTurn}.takeIf {it>=0} ?: lines.size
+                    lines.add(before,Line(sequence,true,providerInput,streaming=true,source=source))
+                }
+            }
+        }
+        if(response && !e.interrupted && !mutedTurn) {
+            if(live && !answering) {
+                answering=true;skipLocal=true;commitVoiceInput();resetCaptionStream()
+                callMine=false;callText=""
+            }
+            if(enabled("captions") && e.output.isNotBlank()) {
+                if(live) callText=mergeDelta(callText,e.output)
+                transcript(false,e.output)
+            }
+            if(enabled("play")) e.audio.forEach {devices().enqueue(it)}
+        }
+        if(e.done) {
+            if(live) {
+                commitVoiceInput();answering=false;skipLocal=speaking;resetCaptionStream()
+            }
+            finishTurn();saveChat();mutedTurn=false
+            // turnComplete is not end-of-session. The same recorder and WebSocket stay alive.
+        }
     }
-    private fun connect() {
-        connecting=true
-        val cached=config
-        if(cached==null) fetch(address,token) {cfg,_ -> rememberConfig(cfg);openSocket(cfg)} else openSocket(cached)
-    }
-    private fun openSocket(cfg:Gateway) {
+    private fun requestAdmission(url:String,ok:(Admission)->Unit) {
         val g=generation
-        val req=Request.Builder().url(address.replaceFirst("https:","wss:")+"/live").header("Authorization","Bearer $token").build()
+        request=admission(url) { pass,code -> deliver(g) {
+            checking=false;request=null
+            if(pass==null) fail(when(code) {
+                401,403,404,405,503 -> "Automatic access unavailable"
+                429 -> "Busy · try again shortly"
+                else -> FAILED
+            }) else {ticketSite=url;ticket=pass;ok(pass)}
+        } }
+    }
+    private fun renewAccess() {
+        // Once only, before the first frame. Never resubmit a turn the socket already accepted.
+        ticket=null;token="";prefs.edit().remove("access").apply()
+        socket=null
+        connect(retry=true)
+    }
+    private fun connect(retry:Boolean=false) {
+        connecting=true;retried=retry
+        val cached=config
+        val pass=ticket?.takeIf {it.valid && address==ticketSite}
+        if(!paired && pass!=null) openSocket(pass.config,pass.access,true)
+        else if(!paired) requestAdmission(address) {fresh -> rememberConfig(fresh.config);openSocket(fresh.config,fresh.access,true)}
+        else if(cached==null) fetch(address,token) {cfg,_ -> rememberConfig(cfg);openSocket(cfg,token,false)}
+        else openSocket(cached,token,false)
+    }
+    private fun openSocket(cfg:Gateway,access:String,temporary:Boolean) {
+        val g=generation
+        resumeContext=outbox.staged
+        val req=Request.Builder().url(address.replaceFirst("https:","wss:")+"/live")
+            .header("Authorization","Bearer $access").apply {
+                if(voice.matches(Regex("[a-zA-Z0-9_-]{1,64}"))) {
+                    header("X-Orange-Voice",voice);header("X-Orange-Language",language.tag)
+                }
+            }.build()
         val frame=setup(cfg,voice,language.tag)
-        socket=net.newWebSocket(req,object:WebSocketListener(){
-            override fun onOpen(webSocket:WebSocket,response:Response) {webSocket.send(frame)}
+        socket=dial(req,object:WebSocketListener(){
+            override fun onOpen(webSocket:WebSocket,response:Response) {
+                if(response.header("X-Orange-Setup")!="1" && !webSocket.send(frame)) deliver(g){if(socket===webSocket) fail(FAILED)}
+            }
             override fun onMessage(webSocket:WebSocket,bytes:ByteString)=onMessage(webSocket,bytes.utf8())
             override fun onMessage(webSocket:WebSocket,text:String) {
                 val e=runCatching {parseEvent(text)}.getOrNull()
-                deliver(g) {if(e==null) {invalidateConfig();fail(FAILED)} else accept(e)}
+                deliver(g) {if(socket===webSocket) {if(e==null) {invalidateConfig();fail(FAILED)} else accept(e)}}
             }
-            override fun onClosing(webSocket:WebSocket,code:Int,reason:String) {deliver(g){if(connecting) invalidateConfig();fail(FAILED)}}
+            override fun onClosing(webSocket:WebSocket,code:Int,reason:String) {deliver(g){if(socket===webSocket) {if(connecting) invalidateConfig();fail(FAILED)}}}
             override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?) {
                 deliver(g) {
-                    if(connecting) invalidateConfig()
-                    if(response?.code in listOf(401,403)) {
-                        token="";prefs.edit().remove("access").apply();fail(AUTH)
-                    } else fail(FAILED)
+                    if(socket!==webSocket) return@deliver
+                    // A transport failure does not revoke a valid, origin-bound admission.
+                    if(connecting && response!=null && response.code !in listOf(401,403,429)) invalidateConfig()
+                    if(connecting && !retried && response?.code in listOf(401,403)) renewAccess()
+                    else if(temporary && response?.code in listOf(401,403)) {ticket=null;fail("Automatic access unavailable")}
+                    else if(response?.code==429) fail("Busy · try again shortly")
+                    else fail(FAILED)
                 }
             }
         })
-        main.postDelayed({if(g==generation && connecting) fail(TIMEOUT)},18000L)
+        val attempt=socket
+        main.postDelayed({if(g==generation && socket===attempt && connecting) fail(TIMEOUT)},18000L)
     }
-    private fun invalidateConfig() {config=null;prefs.edit().remove("config").apply()}
-    override fun onCleared() {stop();main.removeCallbacksAndMessages(null);net.connectionPool.evictAll()}
+    private fun invalidateConfig() {config=null;ticket=null;prefs.edit().remove("config").apply()}
+    override fun onCleared() {stop();speech.close();main.removeCallbacksAndMessages(null);net.connectionPool.evictAll()}
 }

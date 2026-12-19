@@ -65,16 +65,17 @@ half4 main(float2 xy) {
     float bevel = smoothstep(0.42,1.0,edge);
     float glint = (0.12 + 0.54*pow(abs(incidence),6.0)) * smoothstep(-1.25*px,0.0,sd);
     float upper = 0.5-0.5*p.y/halfSize.y;
-    float3 light = float3(1.0,0.974,0.947)*(glint+bevel*(0.105+0.10*incidence));
-    float3 tint = float3(0.112,0.113,0.126) + upper*upper*0.055;
-    c = mix(c,tint,profile.w) + light + 0.024*upper;
+    // Only the perimeter catches the light; leave scene luminance intact at the centre.
+    float3 light = float3(0.99,0.995,1.0)*(glint+bevel*(0.078+0.068*incidence));
+    c = c + (1.0-c)*(light + profile.w*upper*upper);
+    c *= 1.0-0.072*edge*(1.0-bevel);
     return half4(clamp(c,0.0,1.0),1.0);
 }
 """
 
 @RequiresApi(33)
 internal fun optics(width:Float,height:Float,radius:Float,density:Float):RuntimeShader {
-    val profile=floatArrayOf(.103f,.82f,1.55f,.28f)
+    val profile=floatArrayOf(.081f,.75f,.51f,.042f)
     // Older host Skia builds (including Robolectric on Windows) use sample(child, xy).
     val program = try { RuntimeShader(LENS) } catch (e: IllegalArgumentException) {
         if (e.message?.contains("swizzle value of type 'shader'") != true) throw e
@@ -90,7 +91,7 @@ internal fun optics(width:Float,height:Float,radius:Float,density:Float):Runtime
 
 @RequiresApi(31)
 private fun surfaceEffect(size:Size,radius:Float,density:Float,lite:Boolean):RenderEffect? {
-    val blurPx=1.55f*density
+    val blurPx=.58f*density
     val blur=if(blurPx>0f) android.graphics.RenderEffect.createBlurEffect(blurPx,blurPx,android.graphics.Shader.TileMode.CLAMP) else null
     if(Build.VERSION.SDK_INT<33 || lite) return blur?.asComposeRenderEffect()
     val shader=optics(size.width,size.height,radius,density)
@@ -121,7 +122,7 @@ private fun surfaceEffect(size:Size,radius:Float,density:Float,lite:Boolean):Ren
         layer.renderEffect=effect
         val native=Build.VERSION.SDK_INT>=33 && !lite && effect!=null
         val rim=Brush.linearGradient(listOf(Color.White.copy(.43f),Color.White.copy(.09f),Color.White.copy(.035f),Color.White.copy(.27f)))
-        val edge=Stroke(1.45.dp.toPx())
+        val edge=Stroke(1.dp.toPx())
         onDrawBehind {
             if(size.minDimension<1f) return@onDrawBehind
             val accelerated=drawContext.canvas.nativeCanvas.isHardwareAccelerated
@@ -133,7 +134,9 @@ private fun surfaceEffect(size:Size,radius:Float,density:Float,lite:Boolean):Ren
                 }
                 drawLayer(layer)
             }
-            if(!native || scene==null || !accelerated || !dark) drawRoundRect((if(dark) Color(0xFF36353B) else Color.White).copy(if(!dark) .42f else .52f),cornerRadius=radius)
+            val veil=if(native && accelerated && scene!=null) (if(dark) .06f else .105f) else (if(dark) .10f else .24f)
+            drawRoundRect(Color.White.copy(veil),cornerRadius=radius)
+            if(!dark) drawRoundRect(Color(0x180F233A),cornerRadius=radius,style=Stroke(1.6.dp.toPx()))
             drawRoundRect(rim,cornerRadius=radius,style=edge)
         }
     }

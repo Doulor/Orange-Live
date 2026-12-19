@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.*
 
 @Composable fun SidePanel(s:Session,modifier:Modifier,onClose:()->Unit,go:(Page)->Unit,select:(Long)->Unit) {
     var query by remember { mutableStateOf("") }
-    val filtered=remember(query,s.lines.size) {
+    val filtered=remember(query,s.chatId,s.lines.size) {
         s.lines.asReversed().filter { it.text.contains(query.trim(),ignoreCase=true) }.take(50)
     }
     Column(modifier.statusBarsPadding().navigationBarsPadding().imePadding().padding(start=12.dp,end=13.dp,bottom=12.dp)) {
@@ -28,6 +28,21 @@ import androidx.compose.ui.unit.*
                 DrawerLine(G.Globe,s.t("Language")){go(Page.Language)}
                 DrawerLine(G.Palette,s.t("Appearance")){go(Page.Appearance)}
                 Spacer(Modifier.padding(12.dp,14.dp).height(1.dp).fillMaxWidth().background(Fog))
+            }
+            if(query.isBlank() && s.history.isNotEmpty()) {
+                Text(s.t("Chat history"),Modifier.padding(12.dp,8.dp),color=Soft,fontSize=13.sp)
+                s.history.toList().forEach { entry ->
+                    key(entry.id) {
+                        val selected=entry.id==s.chatId
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(if(selected) Fog else Color.Transparent)
+                            .press(entry.title){s.openChat(entry.id);onClose()}.padding(12.dp,13.dp),verticalAlignment=Alignment.CenterVertically) {
+                            IconLine(G.Chat,if(selected) Warm else Soft,17);Spacer(Modifier.width(10.dp))
+                            Text(entry.title,Modifier.weight(1f),fontWeight=if(selected) FontWeight.SemiBold else FontWeight.Normal,color=Paper,fontSize=15.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Text(if(entry.count==0) s.t("Draft") else entry.count.toString(),Modifier.padding(start=8.dp),fontSize=12.sp,color=Soft)
+                        }
+                    }
+                }
+                Spacer(Modifier.padding(12.dp,8.dp).height(1.dp).fillMaxWidth().background(Fog))
             }
             Text(if(query.isBlank()) s.t("This chat") else s.t("Search"),Modifier.padding(12.dp,10.dp),color=Soft,fontSize=13.sp)
             if(filtered.isEmpty()) Text(if(query.isBlank()) s.t("No messages yet") else s.t("No matches"),Modifier.padding(12.dp,6.dp),color=Soft,fontSize=14.sp)
@@ -46,7 +61,7 @@ import androidx.compose.ui.unit.*
                 BasicTextField(query,{query=it.take(128)},Modifier.weight(1f),singleLine=true,textStyle=TextStyle(color=Paper,fontSize=14.sp),cursorBrush=SolidColor(Orange),
                     decorationBox={inner->Box {if(query.isEmpty()) Text(s.t("Search"),fontSize=14.sp,color=Soft,maxLines=1); inner()}})
             }
-            Round(G.Compose,s.t("New chat"),size=46) { if(s.lines.isNotEmpty()) go(Page.Clear) else onClose() }
+            Round(G.Compose,s.t("New chat"),size=46) { s.newChat();onClose() }
         }
     }
 }

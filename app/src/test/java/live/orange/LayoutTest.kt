@@ -48,8 +48,21 @@ class LayoutTest {
             session.enter()
         }
         snapshot("globe")
+        val wheel=ui.onNodeWithTag("language-dial")
+        fun centered(name:String) {
+            val row=ui.onNodeWithText(name).assertIsSelected()
+            val dy=row.fetchSemanticsNode().boundsInRoot.center.y-wheel.fetchSemanticsNode().boundsInRoot.center.y
+            assertTrue("$name should be at the center, dy=$dy",kotlin.math.abs(dy)<4f)
+        }
+        centered("简体中文")
+        wheel.performTouchInput { down(center);moveBy(androidx.compose.ui.geometry.Offset(0f,-106f),250L) }
+        ui.mainClock.advanceTimeBy(140)
+        ui.onNodeWithText("繁體中文").assertIsSelected()
+        wheel.performTouchInput {up()};ui.mainClock.advanceTimeBy(1000)
+        wheel.performScrollToIndex(10);ui.mainClock.advanceTimeBy(800);centered("Русский")
+        wheel.performScrollToIndex(1);ui.mainClock.advanceTimeBy(800)
         ui.onNodeWithText("English").performClick()
-        snapshot("english")
+        snapshot("english");centered("English")
         ui.onNodeWithText("简体中文").performClick()
         ui.mainClock.advanceTimeBy(850)
         ui.onNodeWithContentDescription("继续").performClick()
@@ -67,6 +80,39 @@ class LayoutTest {
         snapshot("tools")
         ui.onNodeWithContentDescription("对话工具").performClick();ui.mainClock.advanceTimeBy(700)
         ui.onNodeWithContentDescription("开始语音").assertIsDisplayed()
+        ui.onNodeWithContentDescription("全屏通话").assertIsDisplayed()
+        val fake=FakeSpeech()
+        val s=ui.runOnIdle {ViewModelProvider(ui.activity)[Session::class.java]}
+        ui.runOnIdle {
+            s.set("preview",true);s.speech=fake;s.recorder={_,_->};s.beginMic()
+            fake.partial("明天去海边散步吧")
+        }
+        fun dispatchVoice()=org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        dispatchVoice()
+        ui.runOnIdle {assertTrue("Partial should be delivered before Compose frames",s.liveDraft=="明天去海边散步吧")}
+        ui.mainClock.advanceTimeBy(140)
+        ui.onNodeWithText("明",substring=true).assertIsDisplayed()
+        ui.onNodeWithText("明天去海边散步吧").assertDoesNotExist()
+        snapshot("dictation")
+        ui.onNodeWithText("明天去海边散步吧").assertIsDisplayed()
+        ui.onNodeWithContentDescription("全屏通话").performClick();ui.mainClock.advanceTimeBy(200)
+        ui.runOnIdle {assertTrue(s.lines.isEmpty() && s.inCall && fake.starts==1);fake.partial("海边的日落是什么颜色？")}
+        dispatchVoice()
+        snapshot("call")
+        ui.onNodeWithText("海边的日落是什么颜色？").assertIsDisplayed()
+        ui.runOnIdle {s.accept(Event(input="海边的日落是什么颜色？"))};dispatchVoice();ui.mainClock.advanceTimeBy(100)
+        ui.runOnIdle {s.accept(Event(output="像刚剥开的橘子，带一点粉色。"))}
+        snapshot("reply")
+        ui.onNodeWithText("海边的日落是什么颜色？").assertDoesNotExist()
+        ui.onNodeWithText("像刚剥开的橘子，带一点粉色。").assertIsDisplayed()
+        ui.runOnIdle {s.accept(Event(done=true));assertTrue(s.inCall && s.listening && s.outbox.draft.isEmpty())}
+        ui.onNodeWithContentDescription("麦克风静音").performClick();ui.mainClock.advanceTimeBy(320)
+        ui.onNodeWithContentDescription("取消静音").performClick();ui.mainClock.advanceTimeBy(320)
+        ui.onNodeWithContentDescription("收起通话").performClick();ui.mainClock.advanceTimeBy(400)
+        ui.runOnIdle {assertTrue(s.listening && !s.inCall)}
+        ui.onNodeWithContentDescription("挂断").performClick();ui.mainClock.advanceTimeBy(500)
+        ui.runOnIdle {assertTrue(!s.inCall && !s.listening);s.clear();s.set("preview",false)}
+        ui.mainClock.advanceTimeBy(500)
         ui.onNodeWithContentDescription("打开侧栏").performClick()
         snapshot("drawer")
         ui.onNodeWithContentDescription("设置").assertIsDisplayed().performClick()

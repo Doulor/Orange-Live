@@ -2,8 +2,35 @@ package live.orange
 
 import org.junit.Assert.*
 import org.junit.Test
+import androidx.compose.ui.graphics.luminance
 
 class MotionTest {
+    @Test fun lightCompanionsHaveDistinctReadableFaces() {
+        assertEquals(6,petTints.map {it.body}.distinct().size)
+        for(tint in petTints) {
+            assertTrue(tint.name,(tint.body.luminance()+.05f)/(tint.ink.luminance()+.05f)>4.5f)
+            assertTrue(tint.name,languages.all {it.text(tint.name).isNotBlank()})
+        }
+    }
+    @Test fun orderedPixelsRiseFromBottomAndAreOffInSilence() {
+        assertEquals(0f,pixelLight(0,0,0f),0f)
+        val on=(0..15).count {pixelLight(it%4,it/4,.5f)>.3f}
+        assertEquals(8,on)
+    }
+    @Test fun rapidTapsAddMomentumWithoutResettingOrientation() {
+        val spin=SpinMotion()
+        var now=1_000_000_000L
+        repeat(16){
+            val before=spin.angle(now)
+            spin.tap(now)
+            assertEquals(before,spin.angle(now),.0001f)
+            assertTrue(spin.angle(now+20_000_000L)>before)
+            now+=145_000_000L
+        }
+        val settled=spin.angle(now+3_000_000_000L)
+        assertEquals(1f,kotlin.math.cos(settled),.001f)
+        assertTrue(settled<16*6.29f)
+    }
     @Test fun travelIsIndependentOfTextureAndHaloHasRoomOnEveryFrame() {
         val p=OrbPose()
         for(i in 0..960) {

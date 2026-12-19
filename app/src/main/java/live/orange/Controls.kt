@@ -33,15 +33,52 @@ val Warm:Color @Composable get()=if(LocalDark.current) Color(0xFFFFBB84) else Co
 val SurfaceColor:Color @Composable get()=if(LocalDark.current) Color(0xFF242427) else Color.White
 val LocalFeedback=staticCompositionLocalOf<Feedback> { error("feedback") }
 
+internal class PetHaptics(private val single:()->Unit,private val begin:()->Unit,private val end:()->Unit) {
+    private var active=false
+    fun tap(){if(!active) single()}
+    fun start(){if(!active){active=true;begin()}}
+    fun stop(){if(active){active=false;end()}}
+}
+
 class Feedback(private val view:View,val s:Session) {
+    @Suppress("DEPRECATION")
+    private val motor by lazy {
+        if(android.os.Build.VERSION.SDK_INT>=31) view.context.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
+        else view.context.getSystemService(android.os.Vibrator::class.java)
+    }
+    private val touch=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+    @Suppress("DEPRECATION")
+    private fun vibrate(drag:Boolean) {
+        if(!s.enabled("haptic") || !view.isHapticFeedbackEnabled) return
+        runCatching {
+            val vibrator=motor?.takeIf {it.hasVibrator()} ?: return
+            val effect=when {
+                !drag -> android.os.VibrationEffect.createOneShot(19L,112)
+                vibrator.hasAmplitudeControl() -> android.os.VibrationEffect.createWaveform(longArrayOf(24,42,27,34),intArrayOf(42,24,39,26),0)
+                else -> android.os.VibrationEffect.createWaveform(longArrayOf(0,16,47),0)
+            }
+            if(android.os.Build.VERSION.SDK_INT>=33) vibrator.vibrate(effect,android.os.VibrationAttributes.Builder().setUsage(android.os.VibrationAttributes.USAGE_TOUCH).build())
+            else vibrator.vibrate(effect,touch)
+        }
+    }
+    internal val pet=PetHaptics({
+        if(s.enabled("sound")) pool.play(sound,.36f,.36f,1,0,1.08f)
+        vibrate(false)
+    },{vibrate(true)},{runCatching {motor?.cancel()}})
     private val pool=SoundPool.Builder().setMaxStreams(4).setAudioAttributes(AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build()
     private val sound=view.context.assets.openFd("tap.wav").use { pool.load(it,1) }
+    private val click=view.context.assets.openFd("detent.wav").use {pool.load(it,1)}
+    fun detent(index:Int) {
+        if(s.enabled("sound")) pool.play(click,.52f,.52f,1,0,if(index%2==0) .97f else 1.03f)
+        if(s.enabled("haptic")) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
     fun tap(strong:Boolean=false) {
         if(s.enabled("sound")) pool.play(sound,.36f,.36f,1,0,if(strong) .78f else 1.08f)
         if(s.enabled("haptic")) view.performHapticFeedback(if(strong) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.KEYBOARD_TAP)
     }
-    fun release()=pool.release()
+    fun release(){pet.stop();pool.release()}
 }
 @Composable fun lowPower(s:Session):Boolean {
     val ctx=LocalContext.current
@@ -59,6 +96,11 @@ class Feedback(private val view:View,val s:Session) {
 }
 
 enum class G(val path:String) {
+    MicOff("M3 3l18 18 M9 5a3 3 0 0 1 6 0v6 M9 9v2a3 3 0 0 0 4.6 2.5 M5 10v1a7 7 0 0 0 11.9 5 M19 10v1q0 1-.5 2 M12 18v4 M9 22h6"),
+    Retry("M4 5v6h6 M4.4 11a8 8 0 1 1 2 6.5"),
+    Play("M7 4.8q0-1.2 1.1-.5L20 11.5q.9.5 0 1L8.1 19.7q-1.1.7-1.1-.5Z"),
+    Expand("M9 4H5Q4 4 4 5V9 M15 4H19Q20 4 20 5V9 M4 15V19Q4 20 5 20H9 M15 20H19Q20 20 20 19V15"),
+    Hang("M2 13Q3 8 12 8Q21 8 22 13L21 16Q20.5 17 19 16L16 14.5V12Q12 10.5 8 12V14.5L5 16Q3.5 17 3 16Z"),
     Globe("M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0 M2 12h20 M12 2C6 7 6 17 12 22C18 17 18 7 12 2"),
     Paste("M9 5H6Q4 5 4 7V19Q4 21 6 21H18Q20 21 20 19V7Q20 5 18 5H15 M9 3H15V7H9Z M8 12h8 M8 16h5"),
     Menu("M4 8h16 M4 16h11"),
@@ -87,7 +129,7 @@ enum class G(val path:String) {
     val path=remember(g){ androidx.core.graphics.PathParser.createPathFromPathData(g.path)!!.asComposePath() }
     Canvas(Modifier.size(dp.dp)) {
         scale(size.width/24f,size.height/24f,pivot=Offset.Zero) {
-            if(g==G.Stop) drawPath(path,color) else drawPath(path,color,style=Stroke(1.72f,cap=StrokeCap.Round,join=StrokeJoin.Round))
+            if(g==G.Stop || g==G.Play) drawPath(path,color) else drawPath(path,color,style=Stroke(1.72f,cap=StrokeCap.Round,join=StrokeJoin.Round))
         }
     }
 }
@@ -156,39 +198,60 @@ private fun spectrum(phase:Float):Color {
     }
 }
 
-/** Only instantiated during capture, playback, or the explicit preview. */
+private val thresholds=intArrayOf(0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5)
+internal fun pixelLight(x:Int,y:Int,power:Float):Float {
+    val v=power.coerceIn(0f,1f)
+    if(v<.025f) return 0f
+    val threshold=(thresholds[(x and 3)+4*(y and 3)]+.5f)/16f
+    return if(v>=threshold) .38f+.62f*v else .16f*v
+}
+
+/** A bottom-lit field: sample overlapping frequency lobes on a stable pixel grid. */
 @Composable fun Wave(s:Session,modifier:Modifier,preview:Boolean=false) {
-    val phase=clock(s,5400)
+    val phase=clock(s,6600)
     val lite=lowPower(s)
     val reverse=s.speaking
     val dark=LocalDark.current
     val still=s.enabled("reduced")
+    val palette=remember(dark) {
+        if(dark) listOf(Color(0xFFFF8867),Color(0xFFFFB24D),Color(0xFFFF71A3),Color(0xFFB188FF),Color(0xFF61D5FF))
+        else listOf(Color(0xFFFF763D),Color(0xFFEF9B31),Color(0xFFE45A83),Color(0xFF9465E8),Color(0xFF2896D5))
+    }
     Canvas(modifier.clipToBounds()) {
         val w=size.width;val h=size.height
         if(w<2f || h<2f) return@Canvas
-        val p=phase.value*(if(reverse) -1f else 1f); val t=p*6.283185f
-        val m=s.meter()
-        val lo=if(preview) .54f+.35f*sin(3*t) else m?.low ?: 0f
-        val mid=if(preview) .46f+.32f*cos(5*t) else m?.mid ?: 0f
-        val hi=if(preview) .32f+.25f*cos(7*t) else m?.high ?: 0f
-        val level=if(preview) .6f else if(still) .28f else m?.level ?: 0f
-        val n=(w/(if(lite) 4.dp else 2.8.dp).toPx()).toInt().coerceIn(4,170)
-        val gap=w/n;val cy=h*.5f
-        for(i in 0 until n) {
-            val f=(i+.5f)/n;val x=w*f;val envelope=sin(f*PI.toFloat()).coerceAtLeast(0f)
-            val band=lo*(.23f+.31f*sin(9*f-2*t)) + mid*(.20f+.22f*sin(17*f+4*t)) +hi*(.12f+.14f*cos(37*f-5*t))
-            val height=cy*(envelope*(.08f+level*.3f+band)).coerceIn(.015f,.96f)
-            val tint=spectrum(f*.82f-p)
-            val color=if(dark) tint else lerp(tint,Color.Black,.19f)
-            val alpha=(.18f+.68f*envelope+.13f*level).coerceIn(0f,1f)
-            if(lite) drawLine(color.copy(alpha),Offset(x,cy-height),Offset(x,cy+height),gap*.50f,StrokeCap.Round)
-            else {
-                val r=gap*.32f
-                val steps=(height/gap).toInt()
-                for(k in -steps..steps) {
-                    val edge=1f-abs(k)*gap/(height+gap)
-                    drawCircle(color.copy(alpha*(.42f+.58f*edge)),r*(.78f+.22f*edge),Offset(x,cy+k*gap))
-                }
+        val t=phase.value*(if(reverse) -6.283185f else 6.283185f)
+        val meter=s.meter()
+        val level=if(preview) .68f else meter?.level ?: 0f
+        if(level<.008f) return@Canvas
+        val low=if(preview) .54f+.30f*sin(3*t) else meter?.low ?: 0f
+        val mid=if(preview) .58f+.28f*cos(5*t) else meter?.mid ?: 0f
+        val high=if(preview) .36f+.22f*cos(7*t) else meter?.high ?: 0f
+        val spacing=(if(lite) 3.8.dp else 3.2.dp).roundToPx().coerceAtLeast(2).toFloat()
+        val side=round(spacing*.74f).coerceAtLeast(1f)
+        val cell=Size(side,side)
+        val x1=.25f+.10f*sin(t*2f);val x2=.5f+.14f*cos(t);val x3=.76f+.08f*sin(3*t)
+        fun dome(x:Float,width:Float):Float {
+            val a=(1f-x*x/(width*width)).coerceAtLeast(0f)
+            return a*a
+        }
+        val strength=sqrt(level.coerceIn(0f,1f))
+        for(i in 0..(w/spacing).toInt()) {
+            val x=i*spacing;val f=(x+side*.5f)/w
+            val edge=sin(PI.toFloat()*f).coerceAtLeast(0f)
+            val lobes=(.18f+low*.86f)*dome(f-x1,.32f)+(.12f+mid*.84f)*dome(f-x2,.34f)+(.16f+high*.88f)*dome(f-x3,.31f)
+            val amount=if(still) .48f*edge else (lobes+.21f*edge)*strength
+            val reach=(amount*1.12f).coerceIn(0f,1f)*h
+            if(reach<1f) continue
+            val blend=(f*4f+.29f*sin(t+f*4f)).coerceIn(0f,3.999f)
+            val k=blend.toInt()
+            val tint=lerp(palette[k],palette[k+1],blend-k)
+            if(!lite) drawRect(Brush.verticalGradient(listOf(tint.copy(0f),tint.copy(.23f*strength)),h-reach,h),Offset(x,h-reach),Size(spacing,reach))
+            for(j in 0..(reach/spacing).toInt()) {
+                val y=j*spacing
+                val v=(amount*1.45f*(1f-y/reach)).coerceIn(0f,1f)
+                val alpha=pixelLight(i,j,v)
+                if(alpha>0f) drawRect(tint.copy(alpha),Offset(x,h-y-side),cell)
             }
         }
     }

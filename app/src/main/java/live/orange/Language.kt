@@ -26,11 +26,38 @@ fun systemLanguage(locale:Locale):Language {
 }
 val LocalLanguage=staticCompositionLocalOf { languages.first() }
 internal val translations by lazy {
-    (uiCatalog+"\n"+settingsCatalog+"\n"+serviceCatalog).lineSequence().filter(String::isNotBlank).associate { line ->
+    (uiCatalog+"\n"+settingsCatalog+"\n"+serviceCatalog+"\n"+callCatalog).lineSequence().filter(String::isNotBlank).associate { line ->
         val row=line.trim().split('|'); require(row.size==languages.size && row.none(String::isBlank)) { row.first() }
         row.first() to row
     }
 }
+private const val callCatalog="""
+Chat history|历史会话|歷史對話|会話履歴|대화 기록|Historial de chats|Historique|Chatverlauf|Histórico de conversas|Cronologia chat|История чатов
+Draft|草稿|草稿|下書き|초안|Borrador|Brouillon|Entwurf|Rascunho|Bozza|Черновик
+Automatic access unavailable|服务暂未开放自动接入，请稍后再试|服務尚未開放自動連線，請稍後再試|自動接続は利用できません|자동 연결을 사용할 수 없습니다|Acceso automático no disponible|Accès automatique indisponible|Automatischer Zugang nicht verfügbar|Acesso automático indisponível|Accesso automatico non disponibile|Автоматический доступ недоступен
+Automatic access by default|默认自动接入。只有私有服务需要填写令牌。|預設自動連線。只有私有服務需要權杖。|通常は自動接続。トークンはプライベート用です。|자동 연결 · 개인 서버만 토큰 필요|Acceso automático. Token solo para servidores privados.|Accès automatique. Jeton pour serveurs privés uniquement.|Automatisch. Token nur für private Server.|Acesso automático. Token só para servidores privados.|Accesso automatico. Token solo per server privati.|Автодоступ. Токен только для частных серверов.
+Busy · try again shortly|请求频繁，请稍后再试|請求頻繁，請稍後再試|しばらくしてから再試行してください|잠시 후 다시 시도하세요|Inténtalo más tarde|Réessayez bientôt|Bitte später erneut versuchen|Tente mais tarde|Riprova fra poco|Повторите чуть позже
+History stays on this device|会话和草稿保存在本机。继续聊天时会发送最近的对话作为上下文，不保存录音。|對話與草稿保存在本機。繼續時會傳送最近的對話，不儲存錄音。|会話と下書きは端末に保存。再開時は直近の会話を送信。録音は保存しません。|대화와 초안은 기기에 저장됩니다. 재개 시 최근 대화만 전송하며 녹음은 저장하지 않습니다.|Chats y borradores locales. Al continuar se envía contexto reciente. No se guarda audio.|Conversations et brouillons locaux. À la reprise, le contexte récent est envoyé. Aucun audio conservé.|Chats und Entwürfe lokal. Beim Fortsetzen wird der letzte Kontext gesendet. Keine Audioaufnahmen.|Conversas e rascunhos locais. Ao retomar, envia o contexto recente. Sem gravações.|Chat e bozze locali. Alla ripresa si invia il contesto recente. Nessuna registrazione.|Чаты и черновики на устройстве. При продолжении отправляется недавний контекст. Звук не сохраняется.
+Full-screen call|全屏通话|全螢幕通話|全画面通話|전체 화면 통화|Llamada a pantalla completa|Appel plein écran|Vollbildanruf|Chamada em tela cheia|Chiamata a schermo intero|Звонок на весь экран
+Hang up|挂断|掛斷|通話を終了|통화 종료|Colgar|Raccrocher|Auflegen|Desligar|Riaggancia|Завершить звонок
+Mute|麦克风静音|麥克風靜音|ミュート|마이크 음소거|Silenciar|Couper le micro|Stummschalten|Silenciar|Disattiva microfono|Выключить микрофон
+Unmute|取消静音|取消靜音|ミュート解除|음소거 해제|Activar micrófono|Réactiver le micro|Mikrofon an|Ativar microfone|Attiva microfono|Включить микрофон
+Muted|已静音|已靜音|ミュート中|음소거 중|Silenciado|Micro coupé|Stumm|Sem som|Microfono spento|Микрофон выключен
+Return to chat|收起通话|收起通話|チャットに戻る|채팅으로 돌아가기|Volver al chat|Retour au chat|Zurück zum Chat|Voltar ao chat|Torna alla chat|Назад к чату
+Speak now · connecting|可以说话 · 正在连接|可以說話 · 正在連線|今すぐ話せます · 接続中|말하세요 · 연결 중|Habla · Conectando|Parlez · Connexion|Jetzt sprechen · Verbinde|Pode falar · Conectando|Parla · Connessione|Говорите · Подключение
+Disconnected|连接已断开|連線已中斷|切断されました|연결 끊김|Desconectado|Déconnecté|Getrennt|Desconectado|Disconnesso|Соединение прервано
+Reconnect|重新连接|重新連線|再接続|다시 연결|Reconectar|Reconnecter|Neu verbinden|Reconectar|Riconnetti|Подключиться снова
+Live voice privacy|普通语音和全屏通话都实时传输声音。可以直接插话，字幕不会作为消息发送。|一般語音與全螢幕通話都即時傳送聲音。可隨時插話，字幕不作為訊息傳送。|どちらの画面でも音声をリアルタイム送信。割り込み可能で、字幕は送信しません。|두 화면 모두 실시간 음성을 전송합니다. 끼어들 수 있으며 자막은 보내지 않습니다.|Ambas vistas transmiten audio en vivo. Puedes interrumpir. No se envían subtítulos.|Les deux vues transmettent le son en direct. Vous pouvez interrompre. Les sous-titres ne sont pas envoyés.|Beide Ansichten übertragen Live-Audio. Du kannst unterbrechen. Untertitel werden nicht gesendet.|Ambas as telas transmitem áudio ao vivo. Pode interromper. As legendas não são enviadas.|Entrambe le viste inviano audio in diretta. Puoi interrompere. I sottotitoli non vengono inviati.|Оба режима передают живой звук. Можно перебивать. Субтитры не отправляются.
+Preview voice|试听|試聽|試聴|미리 듣기|Escuchar|Écouter|Anhören|Ouvir|Ascolta|Прослушать
+Voice samples|点音色选用并试听，右侧播放键可单独试听。|點音色選用並試聽，右側可單獨試聽。|音声を選んで試聴。右の再生は試聴のみ。|선택하여 듣거나 오른쪽 버튼으로 미리 들어 보세요.|Toca una voz para elegirla o ▶ solo para escuchar.|Touchez une voix pour la choisir ou ▶ pour écouter seulement.|Stimme antippen zum Auswählen oder ▶ nur zum Anhören.|Toque na voz para selecionar ou ▶ só para ouvir.|Tocca una voce per sceglierla o ▶ per ascoltarla.|Нажмите на голос для выбора или ▶ только для прослушивания.
+Companion color|小橙配色|小橙配色|相棒の色|친구 색상|Color del compañero|Couleur du compagnon|Begleiterfarbe|Cor do companheiro|Colore del compagno|Цвет питомца
+Apricot|杏橙|杏橙|アプリコット|살구|Albaricoque|Abricot|Aprikose|Damasco|Albicocca|Абрикос
+Rose|桃粉|桃粉|ローズ|장미|Rosa|Rose|Rosé|Rosa|Rosa|Роза
+Mint|薄荷|薄荷|ミント|민트|Menta|Menthe|Minze|Menta|Menta|Мята
+Sky|天蓝|天藍|空色|하늘색|Cielo|Ciel|Himmelblau|Céu|Cielo|Небо
+Lilac|丁香|丁香|ライラック|라일락|Lila|Lilas|Flieder|Lilás|Lilla|Сирень
+Lemon|柠檬|檸檬|レモン|레몬|Limón|Citron|Zitrone|Limão|Limone|Лимон
+"""
 private const val uiCatalog="""
 Language|语言|語言|言語|언어|Idioma|Langue|Sprache|Idioma|Lingua|Язык
 Choose a language|选择语言|選擇語言|言語を選択|언어 선택|Elige un idioma|Choisir une langue|Sprache wählen|Escolha um idioma|Scegli una lingua|Выберите язык

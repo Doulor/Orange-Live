@@ -11,6 +11,28 @@ test('private config, fails closed when missing secrets', async()=>{
   assert.deepEqual(await r.json(),{model:'custom-id',voices:['Kore','Aoede']})
   assert.equal((await gateway.fetch(get('/live'),env)).status,426)
 })
+const sessionRequest = () => new Request('https://worker.example/session',{method:'POST',headers:{'CF-Connecting-IP':'192.0.2.1'}})
+const limitedEnv = () => ({...env, AUTO_ACCESS:'on', ACCESS_LIMIT:{async limit(){return {success:true}}}})
+test('first install receives temporary access and public config, not permanent credentials', async()=>{
+  const settings=limitedEnv()
+  const r=await gateway.fetch(sessionRequest(),settings)
+  assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store')
+  const body=await r.json()
+  assert.equal(body.model,env.MODEL);assert.deepEqual(body.voices,['Kore','Aoede'])
+  assert.equal(body.expiresIn,300);assert.ok(body.access.length>45)
+  for(const secret of [env.APP_TOKEN,env.UPSTREAM_KEY,env.UPSTREAM_URL]) assert.ok(!JSON.stringify(body).includes(secret))
+  const req=get('/live',body.access);req.headers.set('CF-Connecting-IP','192.0.2.1')
+  assert.equal((await gateway.fetch(req,settings)).status,426)
+  const old=Date.now
+  try { Date.now=()=>old()+301000;assert.equal((await gateway.fetch(req,settings)).status,401) } finally { Date.now=old }
+  assert.equal((await gateway.fetch(get('/config'),settings)).status,200)
+})
+test('public access requires explicit configuration and an active request quota',async()=>{
+  assert.equal((await gateway.fetch(sessionRequest(),env)).status,403)
+  assert.equal((await gateway.fetch(sessionRequest(),{...env,AUTO_ACCESS:'on'})).status,503)
+  const settings=limitedEnv();settings.ACCESS_LIMIT.limit=async()=>({success:false})
+  assert.equal((await gateway.fetch(sessionRequest(),settings)).status,429)
+})
 test('provider uses TLS, server key and no client-controlled host',()=>{
   const url=provider(env)
   assert.equal(url.protocol,'https:');assert.equal(url.searchParams.get('key'),env.UPSTREAM_KEY)
@@ -76,6 +98,20 @@ test('mock Live session: both directions, interruption, orderly close and late f
   assert.deepEqual(phone.codes,[1000]); assert.deepEqual(ai.codes,[1000])
   ai.receive(pcm); phone.receive({realtimeInput:{text:'late'}})
   assert.equal(phone.sent.length,3); assert.equal(ai.sent.length,4)
+})
+test('early setup starts at the edge, validates presets and keeps streaming through turn boundaries',async()=>{
+  const {earlySetup}=await import('./index.mjs')
+  const headers=new Headers({'X-Orange-Voice':'Kore','X-Orange-Language':'zh-CN'})
+  const initial=earlySetup(headers,env)
+  assert.equal(initial.setup.model,'models/custom-id');assert.deepEqual(initial.setup.inputAudioTranscription.languageCodes,['zh-CN'])
+  assert.equal(earlySetup(new Headers(),env),null)
+  assert.equal(earlySetup(new Headers({'X-Orange-Voice':'missing','X-Orange-Language':'zh-CN'}),env),null)
+  const phone=new LocalSocket(), ai=new LocalSocket()
+  bridge(phone,ai)(env,initial)
+  assert.deepEqual(ai.sent,[initial]);ai.receive({setupComplete:{}})
+  const frame={realtimeInput:{audio:{mimeType:'audio/pcm;rate=16000',data:'AQI='}}}
+  phone.receive(frame);ai.receive({serverContent:{turnComplete:true}});phone.receive(frame)
+  assert.deepEqual(ai.sent,[initial,frame,frame]);assert.deepEqual(ai.codes,[])
 })
 test('reject pre-setup audio and stop forwarding on either socket',()=>{
   const phone=new LocalSocket(), ai=new LocalSocket()

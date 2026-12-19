@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.*
 import kotlin.math.roundToInt
 
 enum class Page(val title:String) {
-    Settings("Settings"), Developer("Developer options"), Pair("Pair device"), Voice("Voice"), Language("Language"),
+    Settings("Settings"), Developer("Developer options"), Voice("Voice"), Language("Language"),
     Appearance("Appearance"), Sound("Sound & haptics"), Privacy("Privacy"), About("About Orange Live"),
     Clear("Clear chat"), Forget("Remove pairing")
 }
@@ -59,10 +59,11 @@ enum class Page(val title:String) {
                             RowItem(G.Lock,t("Privacy")){go(Page.Privacy)}
                             RowItem(G.Info,t("About Orange Live"),BuildConfig.VERSION_NAME){go(Page.About)}
                         }
-                        Page.Developer,Page.Pair -> Connection(s,current==Page.Developer,::close){go(Page.Forget)}
+                        Page.Developer -> Connection(s,::close){go(Page.Forget)}
                         Page.Language -> Unit
                         Page.Voice -> {
                             RowItem(G.Globe,t("Language"),s.language.name){go(Page.Language)}
+                            Caption(t("Live voice privacy"))
                             SwitchLine(s,"captions",t("Live captions"));SwitchLine(s,"play",t("Play AI voice"))
                             Caption(t("Voice"))
                             val voices=s.config?.voices ?: listOf("Kore","Puck","Aoede","Charon","Fenrir","Zephyr")
@@ -74,6 +75,18 @@ enum class Page(val title:String) {
                             Caption(t("Material"))
                             Choices(listOf(t("Plain"),t("Lens")),if(s.enabled("lens")) 1 else 0){s.set("lens",it==1)}
                             if(s.enabled("lens")) MaterialDemo(s)
+                            Caption(t("Companion color"))
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
+                                petTints.forEachIndexed { i,tint ->
+                                    val active=s.petColor==i
+                                    Box(Modifier.weight(1f).height(48.dp).semantics {selected=active}.press(t(tint.name)){s.choosePet(i)},contentAlignment=Alignment.Center){
+                                        Box(Modifier.size(43.dp).border(if(active) 1.6.dp else 0.dp,if(active) tint.body else Color.Transparent,CircleShape)
+                                            .padding(4.dp).background(Brush.linearGradient(listOf(tint.pearl,tint.body)),CircleShape),contentAlignment=Alignment.Center){
+                                            if(active) IconLine(G.Check,tint.ink,18)
+                                        }
+                                    }
+                                }
+                            }
                             Caption(t("Voice preview"))
                             Box(Modifier.fillMaxWidth().height(65.dp).voiceBeam(s,true,true).clip(CircleShape).background(SurfaceColor).padding(horizontal=26.dp,vertical=13.dp)) {
                                 Wave(s,Modifier.fillMaxSize(),preview=true)
@@ -82,7 +95,8 @@ enum class Page(val title:String) {
                         }
                         Page.Sound -> { SwitchLine(s,"sound",t("Sound effects"));SwitchLine(s,"haptic",t("Haptics")) }
                         Page.Privacy -> {
-                            Caption(t("Chat stays in memory. Online audio and text are sent to the service."))
+                            Caption(t("Live voice privacy"))
+                            Caption(t("History stays on this device"))
                             RowItem(G.Trash,t("Clear chat"),s.lines.size.toString()){go(Page.Clear)}
                             if(s.paired) RowItem(G.Lock,t("Remove pairing")){go(Page.Forget)}
                         }
@@ -102,7 +116,7 @@ enum class Page(val title:String) {
                             RowItem(G.Link,"Doulor/Orange-Live","GitHub"){runCatching {uri.openUri(REPOSITORY)}.onFailure {s.notice=REPOSITORY}}
                             if(s.notice.isNotEmpty()) Caption(s.notice)
                             RowItem(G.Lock,t("Privacy")){go(Page.Privacy)}
-                            Caption("Android · Jetpack Compose · OkHttp\nSpin to Reveal © Yogi Suria\nNatural Earth · Unicode CLDR")
+                            Caption("Android · Jetpack Compose · OkHttp\nSpin to Reveal © Yogi Suria\nNatural Earth · Unicode CLDR\nX-ASR · sherpa-onnx · ONNX Runtime")
                         }
                         Page.Clear,Page.Forget -> {
                             Caption(t("This cannot be undone."))
@@ -139,30 +153,27 @@ enum class Page(val title:String) {
     }
 }
 
-@Composable private fun Connection(s:Session,developer:Boolean,close:()->Unit,forget:()->Unit) {
+@Composable private fun Connection(s:Session,close:()->Unit,forget:()->Unit) {
     var url by remember {mutableStateOf(s.address)}
     var access by remember {mutableStateOf("")}
     val keyboard=LocalFocusManager.current
     val t=s::t
-    if(developer) {
+    Column {
         OutlinedTextField(url,{url=it.trim();access=""},label={Text("Worker HTTPS")},singleLine=true,enabled=!s.checking,
             keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri,imeAction=ImeAction.Next),modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(17.dp))
         RowItem(G.Link,t("Use default")){url=DEFAULT_SERVER;access=""}
     }
-    Caption(t("Enter your personal access token, not the provider key."))
-    if(!developer && url!=DEFAULT_SERVER) Caption(url)
+    Caption(t("Automatic access by default"))
     OutlinedTextField(access,{access=it.take(4096)},label={Text(t("Access token"))},singleLine=true,enabled=!s.checking,
         visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,imeAction=ImeAction.Done),
         modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(17.dp))
     if(s.notice.isNotEmpty()) Caption(s.notice)
-    if(developer && s.config!=null) Caption(s.config!!.model)
+    if(s.config!=null) Caption(s.config!!.model)
     Action(t(if(s.checking) "Checking…" else "Save"),!s.checking) {
         keyboard.clearFocus();s.configure(url,access,close);access=""
     }
-    if(developer) {
-        SwitchLine(s,"preview",t("Local preview"))
-        if(s.paired) RowItem(G.Lock,t("Remove pairing"),action=forget)
-    } else RowItem(G.Chat,t("Local preview")){s.stop();s.set("preview",true);close()}
+    SwitchLine(s,"preview",t("Local preview"))
+    if(s.paired) RowItem(G.Lock,t("Remove pairing"),action=forget)
 }
 @Composable private fun Caption(text:String) {Text(text,Modifier.padding(5.dp,5.dp),color=Soft,fontSize=14.sp,lineHeight=21.sp)}
 @Composable private fun RowItem(icon:G,name:String,value:String="",selected:Boolean?=null,action:()->Unit) {

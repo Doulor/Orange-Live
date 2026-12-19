@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <queries><intent><action android:name="android.speech.RecognitionService" /></intent></queries>
     <application android:theme="@style/Theme.Orange" android:icon="@drawable/orange" android:label="Orange Live"
         android:usesCleartextTraffic="false" android:allowBackup="false" android:fullBackupContent="false"
         android:dataExtractionRules="@xml/extraction_rules" android:supportsRtl="true">

@@ -19,6 +19,8 @@ class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> 
     private val playbackState = PlaybackState()
     private val epoch get() = playbackState.epoch
     private val chunks = LinkedBlockingQueue<Pair<Long, ByteArray>>(160)
+    @Volatile private var writing=false
+    val outputPending get()=writing || chunks.isNotEmpty()
     private var writer: Thread? = null
     private val pcm = AudioFormat.ENCODING_PCM_16BIT
 
@@ -82,11 +84,12 @@ class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> 
             while (!closed) {
                 val entry = chunks.poll(155, TimeUnit.MILLISECONDS)
                 if (entry == null) {
-                    if (playbackState.silence()) { output.clear(); playback(false) }
+                    if (playbackState.silence()) { writing=false; output.clear(); playback(false) }
                     continue
                 }
                 val (generation, data) = entry
                 if (!playbackState.current(generation)) continue
+                writing=true
                 if (playbackState.start(generation)) playback(true)
                 if (out.playState != AudioTrack.PLAYSTATE_PLAYING) out.play()
                 var pos = 0
@@ -102,7 +105,7 @@ class Duplex(private val failed: () -> Unit, private val playback: (Boolean) -> 
         finally { track?.release(); track = null }
     }
     fun interrupt() {
-        playbackState.interrupt(); chunks.clear(); output.clear()
+        playbackState.interrupt(); chunks.clear(); writing=false; output.clear()
         runCatching { track?.apply { pause(); flush() } }
     }
     fun close() { closed = true; mute(); interrupt(); writer?.interrupt() }

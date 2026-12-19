@@ -37,8 +37,7 @@ internal class OrbPose {
         ry=if(reduced) .338f else r*(1f-squash)
         x=if(reduced) .5f else (.5f+play*(.069f*sin(t*1.21f)+.03f*sin(t*2.4f))+.23f*dx).coerceIn(rx+.02f,1f-rx-.02f)
         y=if(reduced) .5f else (.542f+.015f*sin(t*1.79f)-.166f*airborne+.025f*impact+.23f*dy).coerceIn(ry+.02f,1f-ry-.02f)
-        val spin=(1f-elapsed/.79f).coerceIn(0f,1f)
-        turn=-2f*PI.toFloat()*spin*spin+.10f*sin(t*.9f)+dx*.46f
+        turn=.10f*sin(t*.9f)+dx*.46f
         roll=if(reduced) 0f else .09f*sin(1.5f*t)+.22f*dx+when {
             listening -> .18f+.035f*v
             thinking -> -.17f
@@ -77,5 +76,26 @@ internal class OrbPose {
             Expression.Sleepy -> -.52f
             else -> .17f*cos(t*1.3f)-dy*.8f
         }
+    }
+}
+
+/** At contact sample the current orientation before adding another angular impulse.
+ * Limit turns still in flight so frantic taps never leave a long animation backlog. */
+internal class SpinMotion {
+    private var time=0L
+    private var from=0f
+    private var target=0f
+    private var duration=.86f
+    @Synchronized fun angle(now:Long):Float {
+        val u=((now-time)*1e-9f/duration).coerceIn(0f,1f)
+        return target-(target-from)*(1f-u)*(1f-u)
+    }
+    @Synchronized fun tap(now:Long) {
+        from=angle(now)
+        val turn=2f*PI.toFloat()
+        val residual=target-from
+        target=if(residual>turn*.78f) target else target+turn
+        duration=if(residual>.05f) .57f+.11f*((target-from)/turn) else .86f
+        time=now
     }
 }

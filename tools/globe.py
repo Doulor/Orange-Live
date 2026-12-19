@@ -19,14 +19,13 @@ meta={}
 for i,feature in enumerate(geo,1):
     p=feature['properties']; country=p['ISO_A2_EH']
     values=info.get(country,{}).get('languagePopulation',{})
-    primary=other=0
+    primary=0
     for key,stat in values.items():
         tag=key.split('_')[0]
         if tag not in lang: continue
         bit=1<<lang.index(tag)
         if '_officialStatus' in stat or float(stat.get('_populationPercent',0))>=20: primary|=bit
-        else: other|=bit
-    meta[i]=(float(p['LABEL_X']),float(p['LABEL_Y']),primary,other & ~primary,country)
+    meta[i]=(float(p['LABEL_X']),float(p['LABEL_Y']),primary,0,country)
     shape=feature['geometry']; polygons=shape['coordinates']
     if shape['type']=='Polygon': polygons=[polygons]
     for poly in polygons:
