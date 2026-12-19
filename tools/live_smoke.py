@@ -6,6 +6,7 @@ import asyncio
 import http.client
 import json
 import ssl
+import struct
 import time
 from urllib.parse import urlsplit
 
@@ -90,7 +91,8 @@ async def smoke(site, mode, text, history=False):
             return
         sent = time.monotonic()
         await ws.send(json.dumps({'realtimeInput': {'text': prompt}}, ensure_ascii=False))
-        first = audio = False
+        first = False
+        pcm_bytes = active_samples = 0
         transcript = ''
         async with asyncio.timeout(30):
             async for raw in ws:
@@ -106,18 +108,37 @@ async def smoke(site, mode, text, history=False):
                 tr = content.get('outputTranscription') or content.get('output_transcription') or {}
                 transcript += tr.get('text', '')
                 turn = content.get('modelTurn') or content.get('model_turn') or {}
+                if content.get('interrupted'):
+                    raise RuntimeError('interrupted reply')
                 for part in turn.get('parts', []):
                     data = part.get('inlineData') or part.get('inline_data') or {}
-                    if not audio and data.get('mimeType', data.get('mime_type', '')).startswith('audio/pcm'):
-                        n = len(base64.b64decode(data.get('data', ''), validate=True))
-                        if n and not n % 2:
-                            audio = True
-                            print('first PCM', ms(sent), 'ms from text')
-                if audio and (not history or fruit in transcript):
-                    if history:
-                        print('history recall verified')
-                    return
-        raise RuntimeError('no PCM or missing recall')
+                    mime = data.get('mimeType', data.get('mime_type', '')).lower().split(';')
+                    if mime[0].strip() != 'audio/pcm':
+                        continue
+                    params = dict(p.strip().split('=', 1) for p in mime[1:] if '=' in p)
+                    if params.get('rate', '24000') != '24000' or params.get('channels', '1') != '1':
+                        raise RuntimeError('unexpected PCM format')
+                    pcm = base64.b64decode(data.get('data', ''), validate=True)
+                    if len(pcm) % 2:
+                        raise RuntimeError('incomplete PCM sample')
+                    if pcm and not pcm_bytes:
+                        print('first PCM', ms(sent), 'ms from text,', len(pcm), 'bytes')
+                    pcm_bytes += len(pcm)
+                    active_samples += sum(abs(v) >= 128 for v, in struct.iter_unpack('<h', pcm))
+                if not (content.get('turnComplete') or content.get('turn_complete')):
+                    continue
+                if not pcm_bytes and not transcript:
+                    continue  # A silent history boundary is not the reply.
+                # 100 ms of 24 kHz mono PCM16, including 10 ms above the noise floor.
+                print('turnComplete', ms(sent), 'ms from text,', pcm_bytes, 'PCM bytes,', active_samples, 'active samples')
+                if pcm_bytes < 4800 or active_samples < 240:
+                    raise RuntimeError('short or silent reply')
+                if history:
+                    if fruit not in transcript:
+                        raise RuntimeError('missing recall')
+                    print('history recall verified')
+                return
+        raise RuntimeError('incomplete reply')
 
 
 if __name__ == '__main__':

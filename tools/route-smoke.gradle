@@ -1,0 +1,18 @@
+// Opt in with -I tools/route-smoke.gradle -PorangeRoute=auto|direct|backup.
+// This is intentionally not part of the application's ordinary unit tests.
+allprojects { project ->
+    project.plugins.withId('com.android.application') {
+        def expected = project.findProperty('orangeRoute')
+        if (!(expected in ['auto', 'direct', 'backup'])) {
+            throw new GradleException('Explicitly select -PorangeRoute=auto, direct or backup for a live request')
+        }
+        project.android.sourceSets.test.java.srcDir(project.rootProject.file('tools/route-smoke'))
+        project.tasks.withType(Test).configureEach { test ->
+            test.systemProperty 'orange.expectedRoute', expected
+            test.filter.includeTestsMatching 'live.orange.PublicRouteCheck'
+            test.testLogging.showStandardStreams = true
+            test.outputs.upToDateWhen { false }
+            test.outputs.cacheIf { false }
+        }
+    }
+}
