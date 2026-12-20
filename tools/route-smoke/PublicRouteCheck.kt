@@ -88,7 +88,10 @@ class PublicRouteCheck {
             if (sent.get() == 1) turn.record(event)
         }
 
-        override fun onOpen(webSocket: WebSocket, response: Response) = target.onOpen(socket(webSocket), response)
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            println("WSS ${response.code} early=${response.header("X-Orange-Setup") == "1"}")
+            target.onOpen(socket(webSocket), response)
+        }
         override fun onMessage(webSocket: WebSocket, text: String) {
             observe(text)
             target.onMessage(socket(webSocket), text)
@@ -149,7 +152,12 @@ class PublicRouteCheck {
                 sockets.add(probe)
                 probe.socket(dial(request, probe))
             }
-            session.outbox.draft = "请只回答一个字：好。"
+            // Both prompts use the same strict, single-turn PCM checks below.
+            session.outbox.draft = when (System.getProperty("orange.prompt", "short")) {
+                "short" -> "请只回答一个字：好。"
+                "sentence" -> "请用普通话清晰地说一句：晚上好，祝你有个好梦。"
+                else -> error("Expected short or sentence")
+            }
             session.sendDraft()
             val clock = shadowOf(Looper.getMainLooper())
             var previous = 0L

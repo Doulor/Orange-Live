@@ -6,9 +6,14 @@ allprojects { project ->
         if (!(expected in ['auto', 'direct', 'backup'])) {
             throw new GradleException('Explicitly select -PorangeRoute=auto, direct or backup for a live request')
         }
+        def prompt = project.findProperty('orangePrompt') ?: 'short'
+        if (!(prompt in ['short', 'sentence'])) {
+            throw new GradleException('Choose -PorangePrompt=short or sentence')
+        }
         project.android.sourceSets.test.java.srcDir(project.rootProject.file('tools/route-smoke'))
         project.tasks.withType(Test).configureEach { test ->
             test.systemProperty 'orange.expectedRoute', expected
+            test.systemProperty 'orange.prompt', prompt
             test.filter.includeTestsMatching 'live.orange.PublicRouteCheck'
             test.testLogging.showStandardStreams = true
             test.outputs.upToDateWhen { false }

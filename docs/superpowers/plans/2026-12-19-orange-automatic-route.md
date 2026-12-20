@@ -11,7 +11,36 @@
 - [x] Read `.orb` from `worker/admin.mjs`, render locally, and use the result in `AndroidManifest.xml` and the about screen. Increment the build code without changing 0.6.0. Check adaptive crop and launcher package resource.
 - [x] Run `:app:assembleDebug :app:testDebugUnitTest :app:lintDebug`, validate the live route responses, scan before committing, package and verify signing and the upgrade. Preserve the previous APK and both server archives. No production infrastructure changes for this UI update.
 
-## Build 7 acceptance evidence
+## 2026-12-20 西安上线后验收（北京时间）
+
+**当前默认线路为西安直连，Cloudflare 为备用。** 运维方已部署 [西安模块](../../../gateway/orange_live.py)，见[部署和回滚说明](../../../gateway/README.md)。下面只计入 `https://api.wnykrlly.cn/orange` 的请求，不含 Worker。原先的自动回退结果保留为历史记录。
+
+| 检查 | 取票 | 初始化（含取票） | 结果 |
+| --- | ---: | ---: | --- |
+| 02:39:51 起，deep | 143 ms | 4,171 ms | WSS 101，模式回显、提前 setup 和 `setupComplete` 均确认 |
+| 02:39:56 起，companion | 119 ms | 1,754 ms | WSS 101，模式回显、提前 setup 和 `setupComplete` 均确认 |
+| 标准，Android Session / OkHttp，完整句 | 317 ms | 1,763 ms | 一条文字帧，144,000 字节 PCM，49,299 个有效采样点，5,588 ms 完成 |
+| 标准，约 14:37 / 14:45，Android Session 完整句复测 | 859 / 357 ms | 未完成 | 两次 WSS 101、提前 setup 已确认，分别在 3,038 / 2,678 ms 内、`setupComplete` 前收到下游关闭码 1000；未发文字、未联系备用。仅凭下游码不能判断上游原因，须按时间查网关 `profile=standard` 上游关闭记录 |
+| 标准，14:46:39，Python 独立对照 | 420 ms | 3,882 ms | 同一西安入口、Kore、zh-CN，3,173 ms 收到 101，随后收到 `setupComplete`，未发文字。非同一连接，无法排除出口或上游的间歇性差异 |
+| 标准，Android Session / OkHttp，单字 | 448 / 284 / 388 ms | 1,748 / 2,008 / 1,944 ms | 三次均有文字，均为 0 字节 PCM，**未通过音频验收**。第三次逐帧观察未见 `inlineData`，不能据此断定原因 |
+
+**同一条标准连接，Python 合成输入**：111 ms 取票，2,897 ms 完成初始化。四轮全部有输出转写、有效 24 kHz PCM 和 `turnComplete`，无中断事件，无换站。下表计时从发送文字或合成音频流结束开始，不是从人声停顿到扬声器播放的延时。
+
+| 轮次 | 输入 | 首段有效音频 | 回合结束 | PCM 字节 | 最长音频收包间隔 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | 单字提示 | 697 ms | 1,416 ms | 37,440 | 206 ms |
+| 2 | 完整句提示 | 652 ms | 3,133 ms | 120,962 | 234 ms |
+| 3 | 普通话合成 PCM 16 kHz | 845 ms | 9,224 ms | 402,240 | 585 ms |
+| 4 | 普通话合成 PCM 16 kHz | 889 ms | 10,779 ms | 475,202 | 575 ms |
+
+Android 检查使用电脑上的 Robolectric，强制 `direct`，一旦请求备用就失败。真机在验证前断开 ADB；本机没有 Android 模拟器。**未验证**真机连续播放的流畅度、麦克风和打断延迟。不能把收包间隔等同于扬声器卡顿。手机端和 Python 的单字结果有差异，保留两个提示分别复测，不放宽有效 PCM 门槛。
+
+```powershell
+.\gradlew.bat -I tools/route-smoke.gradle -PorangeRoute=direct -PorangePrompt=short :app:testDebugUnitTest --offline
+.\gradlew.bat -I tools/route-smoke.gradle -PorangeRoute=direct -PorangePrompt=sentence :app:testDebugUnitTest --offline
+```
+
+## Build 7 acceptance evidence (historical, before Xi'an rollout)
 
 - The prior client failed 8 of the 29 selected checks. The complete updated offline suite passed 63 tests with no skips. Lint reported 21 UseKtx warnings, no errors. The packaged icon uses the Web orb, a background and a monochrome layer.
 - A separate opt-in Robolectric check used the Android Session with the real public endpoints and a synthetic keyboard message, no microphone or saved credentials. Direct returned HTTP 200 without a ticket at 512 ms. Backup returned a ticket at 3,063 ms, setup completed at 10,252 ms and a reply was observed at 11,626 ms. Exactly one user message was submitted. This is not a device latency test.
@@ -49,4 +78,4 @@ python tools/live_smoke.py worker --mode companion --text
 
 单次回复须收到 `turnComplete`，包含至少 4,800 字节 PCM16（24 kHz 单声道 100 ms），且至少 240 个采样点的绝对幅值达到 128。空回合边界不计，遇到中断、短回合或静音即失败；不保存语音、正文或凭据。该门槛检查有效信号，不判断语义、自然度或听感。普通回归另跑：Android 63 项、Worker 22 项、Python 19 项均通过；Lint 无错误，21 条 UseKtx 警告。
 
-**仍需现场或授权验收。** 西安需要可信服务器入口以备份、核对现有转发路径和专用令牌、部署并读取脱敏上游错误；生产管理页需所有者授权登录并做可恢复的音色顺序验证。真机仍需在系统触感开启时检查长按、全屏边缘、连续对话、打断延迟、移动网络切换和 15 分钟续连。不得以本表替代这些验收。
+**仍需现场或授权验收。** 西安已由运维方部署并提供回滚备份，上线后直连结果见本文首个验收表。备用 Worker 生产管理页仍需所有者授权登录并做可恢复的音色顺序验证。真机仍需在系统触感开启时检查长按、全屏边缘、连续对话、打断延迟、移动网络切换和 15 分钟续连。不得以本表替代这些验收。

@@ -1,213 +1,201 @@
-"""Run: python -m unittest gateway.test_orange -v. Local ASGI fixture, no external calls."""
-import asyncio
+"""Offline contract tests for the deployed Xi'an gateway. Never read real configuration."""
 import json
+from pathlib import Path
 import secrets
+import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.parse import parse_qs
 
-from starlette.applications import Starlette
-from starlette.routing import Route, WebSocketRoute
-from starlette.responses import PlainTextResponse
-from starlette.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
-from starlette.testclient import WebSocketDenialResponse
+from gateway import orange_live as live
 
-from gateway.orange import Orange, forward, verify, issue, Quota, CAP_SECONDS
-
-HOST = 'api.wnykrlly.cn'
-BASE = 'https://' + HOST
 IP = '192.0.2.35'
-HEADERS = {'X-Forwarded-For': IP + ', 10.10.0.5'}
 HELLO = {'setup': {'model': 'ignored', 'tools': [{}], 'generationConfig': {'speechConfig': {
     'voiceConfig': {'prebuiltVoiceConfig': {'voiceName': 'Kore'}}}},
     'inputAudioTranscription': {'languageCodes': ['zh-CN']}}}
+PAIR = [{'role': 'user', 'parts': [{'text': '你好'}]}, {'role': 'model', 'parts': [{'text': '早'}]}]
+SEED = {'clientContent': {'turns': PAIR, 'turnComplete': False}}
 
 
-def fixture_env():
-    return {'ORANGE_APP_TOKEN': secrets.token_urlsafe(36), 'ORANGE_TICKET_SECRET': secrets.token_urlsafe(36),
-            'ORANGE_LIVE_TOKEN': secrets.token_urlsafe(36), 'ORANGE_ACCESS': 'on',
-            'ORANGE_TRUSTED_PROXY': '127.0.0.1/32'}
+class Handler:
+    def __init__(self, token=None, **headers):
+        self.headers = {'X-Forwarded-For': IP + ', 10.10.0.5', **headers}
+        if token:
+            self.headers['Authorization'] = 'Bearer ' + token
+
+    def _send(self, status, body):
+        return status, body
 
 
-class GatewayTest(unittest.TestCase):
+class GatewayCase(unittest.TestCase):
     def setUp(self):
-        self.env = fixture_env()
-        self.upstream = []
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / 'fixture.conf'
+        self.env = {'ORANGE_APP_TOKEN': secrets.token_urlsafe(36),
+                    'ORANGE_TICKET_SECRET': secrets.token_urlsafe(36), 'ORANGE_ACCESS': 'on'}
+        for name, value in [('ENV_FILE', self.path), ('_cfg_cache', {'mtime': 0, 'cfg': None}),
+                            ('_rate_hits', {})]:
+            stub = patch.object(live, name, value)
+            stub.start()
+            self.addCleanup(stub.stop)
+        self.logs = []
+        self.cfg = self.configure()
 
-        async def live(ws):
-            self.upstream.append(('connect', parse_qs(ws.scope['query_string'].decode()).get('key') == [self.env['ORANGE_LIVE_TOKEN']]))
-            await ws.accept()
-            while True:
-                event = await ws.receive()
-                if event['type'] == 'websocket.disconnect':
-                    self.upstream.append(('close', event['code']))
-                    return
-                obj = json.loads(event['text'])
-                self.upstream.append(obj)
-                if 'setup' in obj:
-                    await ws.send_json({'setupComplete': {}})
-                elif 'clientContent' in obj:
-                    continue
-                elif obj['realtimeInput'].get('text') == 'error':
-                    await ws.send_json({'error': {'message': self.env['ORANGE_LIVE_TOKEN']}})
-                elif obj['realtimeInput'].get('text') == 'bye':
-                    await ws.close(1000)
-                    return
-                else:
-                    await ws.send_bytes(b'{"serverContent":{"turnComplete":true}}')
+    def configure(self, **changes):
+        values = {**self.env, **changes}
+        self.path.write_text(''.join(f'{k}="{v}"\n' for k, v in values.items()), encoding='utf-8')
+        # Filesystems do not all expose subsecond mtime changes.
+        live._cfg_cache['mtime'] = -1
+        return live.config()
 
-        async def other(request):
-            return PlainTextResponse('unchanged')
-
-        self.app = Orange(Starlette(routes=[WebSocketRoute('/v1beta/live', live), Route('/api/status', other)]), self.env)
-        self.http = TestClient(self.app, base_url=BASE, headers=HEADERS, client=('127.0.0.1', 10001))
-        self.addCleanup(self.http.close)
-
-    def auth(self, token):
-        return {**HEADERS, 'Authorization': 'Bearer ' + token}
+    def admit(self, **headers):
+        return live.handle_session(Handler(**headers), self.logs.append)
 
     def ticket(self):
-        return self.http.post('/orange/session').json()['access']
+        status, body = self.admit()
+        self.assertEqual(status, 200)
+        return body['access']
 
-    def live(self, token):
-        return self.http.websocket_connect('wss://' + HOST + '/orange/live', headers=self.auth(token))
+    def denied(self, token, **headers):
+        def unused():
+            self.fail('A rejected request must not contact the provider')
+        return live.handle_live(Handler(token, **headers), self.logs.append, unused, unused)[0]
 
-    def test_closed_unconfigured_and_preserves_other_routes(self):
-        self.assertEqual(self.http.get('/api/status').text, 'unchanged')
-        for name in ['ORANGE_LIVE_TOKEN', 'ORANGE_APP_TOKEN', 'ORANGE_TICKET_SECRET', 'ORANGE_TRUSTED_PROXY']:
-            with patch.dict(self.env, {name: ''}):
-                self.assertEqual(self.http.post('/orange/session').status_code, 503)
-        with patch.dict(self.env, {'ORANGE_TRUSTED_PROXY': '10.0.0.9'}):
-            self.assertEqual(self.http.post('/orange/session').status_code, 503)
-        for bad in ['', 'not-an-ip', 'bad, 192.0.2.1']:
-            self.assertEqual(self.http.post('/orange/session', headers={'X-Forwarded-For': bad}).status_code, 503)
+
+class GatewayTest(GatewayCase):
+    def test_fail_closed(self):
+        for key in ('ORANGE_APP_TOKEN', 'ORANGE_TICKET_SECRET', 'ORANGE_VOICES'):
+            self.assertIsNone(self.configure(**{key: ',' if key == 'ORANGE_VOICES' else ''}))
+            self.assertEqual(self.admit()[0], 503)
+            self.assertEqual(self.denied(None), 503)
+            self.assertEqual(live.handle_config(Handler(), self.logs.append)[0], 503)
+        self.configure()
+        # The router supplies the verified IP. This handler checks the first field's
+        # character set, not the complete address grammar.
+        for bad in ('', 'not-an-ip', 'unknown, 192.0.2.1'):
+            with self.subTest(xff=bad):
+                self.assertEqual(self.admit(**{'X-Forwarded-For': bad})[0], 503)
+        with patch.object(live, 'ENV_FILE', self.path.with_name('absent.conf')):
+            self.assertEqual(self.admit()[0], 503)
 
     def test_contract_and_auth(self):
-        self.assertEqual(self.http.get('/orange/session').status_code, 405)
-        r = self.http.post('/orange/session'); data = r.json()
-        self.assertEqual(r.headers['cache-control'], 'no-store')
-        self.assertEqual(set(data), {'model', 'voices', 'access', 'expiresIn'})
-        self.assertEqual(data['model'], 'gemini-4-live'); self.assertEqual(data['expiresIn'], 300)
-        self.assertEqual(data['voices'], ['Kore', 'Puck', 'Aoede', 'Charon', 'Fenrir', 'Zephyr'])
-        for name in ['ORANGE_APP_TOKEN', 'ORANGE_TICKET_SECRET', 'ORANGE_LIVE_TOKEN']:
-            self.assertNotIn(self.env[name], r.text)
-        for token in ['', 'invalid', data['access']]:
-            self.assertEqual(self.http.get('/orange/config', headers=self.auth(token)).status_code, 401)
-        self.assertEqual(self.http.get('/orange/config', headers=self.auth(self.env['ORANGE_APP_TOKEN'])).status_code, 200)
-        self.assertEqual(self.http.get('/orange/live', headers=self.auth(data['access'])).status_code, 426)
-        with self.assertRaises(WebSocketDenialResponse) as rejected:
-            with self.live('invalid'): pass
-        self.assertEqual(rejected.exception.status_code, 401); self.assertFalse(self.upstream)
+        status, body = self.admit()
+        self.assertEqual(status, 200)
+        self.assertEqual(set(body), {'model', 'voices', 'access', 'expiresIn'})
+        self.assertEqual(body['model'], 'gemini-4-live')
+        self.assertEqual(body['expiresIn'], 300)
+        self.assertEqual(body['voices'], ['Kore', 'Puck', 'Aoede', 'Charon', 'Fenrir', 'Zephyr'])
+        for key in ('app_token', 'ticket_secret'):
+            self.assertNotIn(self.cfg[key], json.dumps(body))
+        for token in (None, 'invalid', body['access']):
+            self.assertEqual(live.handle_config(Handler(token), self.logs.append)[0], 401)
+        self.assertEqual(live.handle_config(Handler(self.cfg['app_token']), self.logs.append),
+                         (200, {'model': body['model'], 'voices': body['voices']}))
+        self.assertEqual(self.denied(body['access']), 426)
+        self.assertEqual(self.denied('invalid'), 401)
+        self.assertEqual(self.denied(body['access'], **{'X-Orange-Mode': 'unknown'}), 400)
+        self.assertEqual(self.denied(body['access'], **{'X-Forwarded-For': '192.0.2.9'}), 401)
 
-    def test_scope_expiry_and_changes(self):
-        secret = self.env['ORANGE_TICKET_SECRET']; t = issue(secret, BASE, IP, 1800000000)
-        self.assertTrue(verify(secret, t, BASE, IP, 1800000299))
-        for origin, addr, seconds in [(BASE, '192.0.2.1', 1), ('https://other.example', IP, 1), (BASE, IP, 300)]:
-            self.assertFalse(verify(secret, t, origin, addr, 1800000000 + seconds))
-        for index in (0, 4, 17, -12, -2, -1):
-            changed = list(t); changed[index] = 'B' if changed[index] == 'A' else 'A'
-            self.assertFalse(verify(secret, ''.join(changed), BASE, IP, 1800000001))
+    def test_override_normalization_and_bounds(self):
+        cfg = self.configure(ORANGE_VOICES='Puck, Kore, Puck', ORANGE_MODEL='models/fixture',
+                             ORANGE_TICKET_TTL='2', ORANGE_RATE_LIMIT_PER_MIN='999',
+                             ORANGE_SESSION_CAP_MIN='bad')
+        self.assertEqual(live.public_config(cfg), {'model': 'fixture', 'voices': ['Puck', 'Kore']})
+        self.assertEqual((cfg['ticket_ttl'], cfg['rate_limit'], cfg['session_cap_min']), (60, 120, 15))
+
+    def test_scope_expiry_and_rotation(self):
+        with patch.object(live.time, 'time', return_value=1800000000) as clock:
+            ticket = self.ticket()
+            self.assertTrue(ticket.startswith('v1.1800000300.'))
+            clock.return_value += 299
+            self.assertTrue(live.ticket_ok(self.cfg, ticket, IP))
+            self.assertFalse(live.ticket_ok(self.cfg, ticket, '192.0.2.1'))
+            with patch.object(live, 'ORIGIN', 'https://other.example'):
+                self.assertFalse(live.ticket_ok(self.cfg, ticket, IP))
+            rotated = self.configure(ORANGE_TICKET_SECRET=secrets.token_urlsafe(36))
+            self.assertFalse(live.ticket_ok(rotated, ticket, IP))
+            clock.return_value += 1
+            self.assertFalse(live.ticket_ok(self.cfg, ticket, IP))
 
     def test_disabled_public_access(self):
-        ticket = self.ticket(); self.env['ORANGE_ACCESS'] = 'off'
-        self.assertEqual(self.http.post('/orange/session').status_code, 403)
-        self.assertEqual(self.http.get('/orange/live', headers=self.auth(ticket)).status_code, 401)
-        self.assertEqual(self.http.get('/orange/live', headers=self.auth(self.env['ORANGE_APP_TOKEN'])).status_code, 426)
+        ticket = self.ticket()
+        self.configure(ORANGE_ACCESS='off')
+        self.assertEqual(self.admit()[0], 403)
+        self.assertEqual(self.denied(ticket), 401)
+        self.assertEqual(self.denied(self.cfg['app_token']), 426)
 
-    def test_independent_limits_and_failure(self):
-        token = self.ticket()
-        for _ in range(7): self.assertEqual(self.http.post('/orange/session').status_code, 200)
-        self.assertEqual(self.http.post('/orange/session').status_code, 429)
-        for _ in range(8): self.assertEqual(self.http.get('/orange/live', headers=self.auth(token)).status_code, 426)
-        self.assertEqual(self.http.get('/orange/live', headers=self.auth(token)).status_code, 429)
-        with patch.object(Quota, 'allow', side_effect=RuntimeError()):
-            self.assertEqual(self.http.post('/orange/session').status_code, 503)
+    def test_independent_rolling_limits(self):
+        with patch.object(live.time, 'time', return_value=1800000000) as clock:
+            ticket = self.ticket()
+            for _ in range(7):
+                self.assertEqual(self.admit()[0], 200)
+            self.assertEqual(self.admit()[0], 429)
+            self.assertEqual(self.admit(**{'X-Forwarded-For': '192.0.2.2'})[0], 200)
+            for _ in range(8):
+                self.assertEqual(self.denied(ticket), 426)
+            self.assertEqual(self.denied(ticket), 429)
+            clock.return_value += 60
+            self.assertEqual(self.admit()[0], 200)
+            self.assertEqual(self.denied(ticket), 426)
 
-    def test_setup_is_server_owned(self):
-        s = forward(HELLO, False)['setup']
-        self.assertEqual(s['model'], 'models/gemini-4-live'); self.assertNotIn('tools', s)
-        self.assertEqual(s['generationConfig']['responseModalities'], ['AUDIO'])
-        self.assertEqual(s['inputAudioTranscription'], {'languageCodes': ['zh-CN']})
-        self.assertEqual(s['systemInstruction']['parts'][0]['text'], "The user's preferred spoken and written language is zh-CN. Respond in this language unless the user asks otherwise. Keep proper nouns and intentional code-switching intact.")
-        fallback = forward(HELLO, False, hints=False)['setup']
-        self.assertEqual(fallback['inputAudioTranscription'], {}); self.assertIn('systemInstruction', fallback)
-        for code in ['other', ['invalid'], ['en-US', 'zh-CN'], [], None]:
-            with self.assertRaises(ValueError): forward({'setup': {**HELLO['setup'], 'inputAudioTranscription': {'languageCodes': code}}}, False)
-        with self.assertRaises(ValueError): forward(json.loads(json.dumps(HELLO).replace('Kore', 'unknown')), False)
+    def test_server_owned_setup(self):
+        setup = live.forward(HELLO, self.cfg, 'standard', False, False)['setup']
+        self.assertEqual(setup['model'], 'models/gemini-4-live')
+        self.assertNotIn('tools', setup)
+        self.assertEqual(setup['generationConfig']['responseModalities'], ['AUDIO'])
+        self.assertEqual(setup['inputAudioTranscription'], {'languageCodes': ['zh-CN']})
+        self.assertIn('zh-CN', setup['systemInstruction']['parts'][0]['text'])
+        self.cfg['asr_hints'] = 'off'
+        no_hint = live.forward(HELLO, self.cfg, 'standard', False, False)['setup']
+        self.assertEqual(no_hint['inputAudioTranscription'], {})
+        self.assertEqual(no_hint['systemInstruction'], setup['systemInstruction'])
+        for code in ('other', ['invalid'], ['en-US', 'zh-CN'], []):
+            msg = {'setup': {**HELLO['setup'], 'inputAudioTranscription': {'languageCodes': code}}}
+            with self.assertRaises(ValueError):
+                live.forward(msg, self.cfg, 'standard', False, False)
+        self.cfg['voices'] = ['Puck']
+        with self.assertRaises(ValueError):
+            live.forward(HELLO, self.cfg, 'standard', False, False)
 
-    def test_explicit_profiles_keep_default_setup_unmodified(self):
-        default = forward(HELLO, False)['setup']
-        deep = forward(HELLO, False, profile='deep')['setup']
-        companion = forward(HELLO, False, profile='companion')['setup']
+    def test_explicit_profiles(self):
+        def setup(profile, history=False):
+            return live.forward(HELLO, self.cfg, profile, history, False)['setup']
+        standard, deep, companion = (setup(name) for name in ('standard', 'deep', 'companion'))
+        self.assertNotIn('thinkingConfig', standard['generationConfig'])
         self.assertEqual(deep['model'], 'models/gemini-3.8-live-extended-thinking')
         self.assertEqual(deep['generationConfig']['thinkingConfig'], {'thinkingLevel': 'MEDIUM'})
+        self.assertNotIn('historyConfig', deep)
+        self.assertTrue(setup('deep', True)['historyConfig']['initialHistoryInClientContent'])
         self.assertEqual(companion['model'], 'models/gemini-2.5-flash-native-audio-preview-12-2025')
         self.assertEqual(companion['inputAudioTranscription'], {})
         self.assertTrue(companion['generationConfig']['enableAffectiveDialog'])
         self.assertTrue(companion['proactivity']['proactiveAudio'])
-        for config in [default, deep]:
-            self.assertNotIn('enableAffectiveDialog', config['generationConfig'])
-            self.assertNotIn('proactivity', config)
-        self.assertNotIn('thinkingConfig', default['generationConfig'])
+        for s in (standard, deep):
+            self.assertNotIn('enableAffectiveDialog', s['generationConfig'])
+            self.assertNotIn('proactivity', s)
         with self.assertRaises(ValueError):
-            forward(HELLO, False, profile='client-specified')
+            setup('unknown')
 
-    def test_rejected_frames(self):
-        for first, data, code in [(True, '{"realtimeInput":{"text":"before"}}', 1008), (True, '大' * 22000, 1009),
-                                  (True, '{}', 1008), (False, json.dumps(HELLO), 1008), (False, '{"realtimeInput":{"video":{}}}', 1008)]:
-            with self.live(self.ticket()) as client:
-                if not first: client.send_json(HELLO); client.receive_json()
-                client.send_text(data)
-                with self.assertRaises(WebSocketDisconnect) as closed: client.receive_text()
-                self.assertEqual(closed.exception.code, code)
+    def test_only_one_supported_realtime_input(self):
+        def send(value):
+            return live.forward({'realtimeInput': value}, self.cfg, 'standard', False, True)
+        audio = {'data': 'AQI=', 'mimeType': 'audio/pcm;rate=16000'}
+        for value in ({'audioStreamEnd': True}, {'text': '好' * 8000}, {'audio': audio}):
+            self.assertEqual(send(value), {'realtimeInput': value})
+        for bad in ({'text': ' '}, {'text': '好' * 8001}, {'text': 'ok', 'audioStreamEnd': True},
+                    {'audio': {**audio, 'data': 'bad!'}}, {'audio': {**audio, 'mimeType': 'video/mp4'}},
+                    {'audioStreamEnd': False}, {'video': {}}):
+            with self.assertRaises(ValueError):
+                send(bad)
 
-    def test_inputs_and_utf16_limits(self):
-        for data in [{'audioStreamEnd': True}, {'text': '好'}, {'audio': {'data': 'AQI=', 'mimeType': 'audio/pcm;rate=16000'}}]:
-            self.assertEqual(forward({'realtimeInput': data}, True), {'realtimeInput': data})
-        for data in [{'text': ' '}, {'text': '🍊' * 4001}, {'text': 'ok', 'audioStreamEnd': True}, {'audio': {'data': 'bad!', 'mimeType': 'audio/pcm;rate=16000'}}]:
-            with self.assertRaises(ValueError): forward({'realtimeInput': data}, True)
-
-    def test_reuse_original_route_redact_and_close(self):
-        with self.live(self.ticket()) as ws:
-            ws.send_json(HELLO); self.assertEqual(ws.receive_json(), {'setupComplete': {}})
-            self.assertEqual(self.upstream[:2], [('connect', True), forward(HELLO, False)])
-            ws.send_json({'realtimeInput': {'text': 'test'}}); self.assertTrue(json.loads(ws.receive_bytes())['serverContent']['turnComplete'])
-            ws.send_json({'realtimeInput': {'text': 'error'}})
-            self.assertEqual(ws.receive_json(), {'error': {'message': 'Upstream rejected the request'}})
-            ws.send_json({'realtimeInput': {'text': 'bye'}})
-            with self.assertRaises(WebSocketDisconnect) as closed: ws.receive_text()
-            self.assertEqual(closed.exception.code, 1000)
-
-    def test_ticket_deadline_and_unlimited_full_access(self):
-        self.assertEqual(CAP_SECONDS, 900)
-        with patch('gateway.orange.CAP_SECONDS', 0.04):
-            with self.live(self.ticket()) as ws:
-                with self.assertRaises(WebSocketDisconnect) as closed: ws.receive_text()
-                self.assertEqual(closed.exception.code, 1000)
-            with self.live(self.env['ORANGE_APP_TOKEN']) as ws:
-                import time
-                time.sleep(.06)
-                ws.send_json(HELLO); self.assertEqual(ws.receive_json(), {'setupComplete': {}})
-
-    def test_single_silent_history_at_connection_start(self):
-        pair = [{'role': 'user', 'parts': [{'text': '你好'}]}, {'role': 'model', 'parts': [{'text': '早'}]}]
-        seed = {'clientContent': {'turns': pair, 'turnComplete': False}}
-        headers = {**self.auth(self.ticket()), 'X-Orange-History': '1'}
-        with self.http.websocket_connect('wss://' + HOST + '/orange/live', headers=headers) as ws:
-            self.assertIn((b'x-orange-history', b'1'), ws.extra_headers)
-            ws.send_json(HELLO); ws.receive_json(); ws.send_json(seed)
-            ws.send_json({'realtimeInput': {'text': 'now'}}); ws.receive_bytes()
-            self.assertEqual(self.upstream[2], seed)
-            ws.send_json(seed)
-            with self.assertRaises(WebSocketDisconnect) as closed: ws.receive_text()
-            self.assertEqual(closed.exception.code, 1008)
-        bad = [{'turnComplete': True}, {'turns': pair[::-1]}, {'turns': pair * 9},
-               {'turns': [{'role': 'user', 'parts': [{'text': '🍊' * 2400}]}, pair[1]]},
-               {'turns': [{'role': 'user', 'parts': [{'text': 'x', 'inlineData': {}}]}, pair[1]]}]
-        for changes in [None, *bad]:
-            with self.http.websocket_connect('wss://' + HOST + '/orange/live', headers=headers if changes else self.auth(self.ticket())) as ws:
-                ws.send_json(HELLO); ws.receive_json()
-                ws.send_json({'clientContent': {**seed['clientContent'], **(changes or {})}})
-                with self.assertRaises(WebSocketDisconnect) as closed: ws.receive_text()
-                self.assertEqual(closed.exception.code, 1008)
+    def test_single_history_shape_and_limits(self):
+        self.assertEqual(live.history_frame(SEED, False), SEED)
+        self.assertTrue(live.history_frame(SEED, True)['clientContent']['turnComplete'])
+        self.assertFalse(SEED['clientContent']['turnComplete'])
+        self.assertEqual(len(live.history_frame({'clientContent': {'turns': PAIR * 8, 'turnComplete': False}},
+                                               False)['clientContent']['turns']), 16)
+        for changes in ({'turnComplete': True}, {'turns': PAIR[::-1]}, {'turns': PAIR * 9}, {'turns': []},
+                        {'turns': [{'role': 'user', 'parts': [{'text': '好' * 4800}]}, PAIR[1]]},
+                        {'turns': [{'role': 'user', 'parts': [{'text': 'x', 'inlineData': {}}]}, PAIR[1]]}):
+            with self.assertRaises(ValueError):
+                live.history_frame({'clientContent': {**SEED['clientContent'], **changes}}, False)

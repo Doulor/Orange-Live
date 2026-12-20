@@ -9,6 +9,8 @@ local.properties
 spin-to-reveal.zip
 .dev.vars*
 .env*
+orange-live.env*
+*.orange-live.env
 .wrangler/
 node_modules/
 *.jks
